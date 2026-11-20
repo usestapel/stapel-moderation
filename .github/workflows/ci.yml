@@ -36,7 +36,7 @@ jobs:
 
       - name: migration-lint (expand/contract gate, release-management.md §3)
         run: |
-          pip install "stapel-tools>=0.9.1,<1" --quiet
+          pip install "stapel-tools>=0.84.0,<1" --quiet
           stapel-migration-lint . --strict
 
       - name: emit-check (outbox discipline, incl. EMIT005)
@@ -52,7 +52,7 @@ jobs:
         # stapel-tools: tests/test_contract.py drives the contract emitters
         # (capabilities, llms_txt, readme) and fails on ModuleNotFound
         # without it.
-        run: pip install pytest pytest-django pytest-cov "stapel-tools>=0.9.1,<1"
+        run: pip install pytest pytest-django pytest-cov "stapel-tools>=0.84.0,<1"
 
       - name: Tests with coverage
         run: |
@@ -114,7 +114,7 @@ jobs:
 
       - name: migration-lint (expand/contract gate, release-management.md §3)
         run: |
-          pip install "stapel-tools>=0.9.1,<1" --quiet
+          pip install "stapel-tools>=0.84.0,<1" --quiet
           stapel-migration-lint . --strict
 
       - name: emit-check (outbox discipline, incl. EMIT005)
@@ -130,7 +130,7 @@ jobs:
         # stapel-tools: tests/test_contract.py drives the contract emitters
         # (capabilities, llms_txt, readme) and fails on ModuleNotFound
         # without it.
-        run: pip install pytest pytest-django pytest-cov "stapel-tools>=0.9.1,<1"
+        run: pip install pytest pytest-django pytest-cov "stapel-tools>=0.84.0,<1"
 
       - name: Tests with coverage
         run: |
