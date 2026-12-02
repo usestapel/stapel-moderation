@@ -51,7 +51,7 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
   The scopes a moderator works per the host's MODERATOR_SCOPES Function (None = every scope); fails closed with ScopeAccessUnavailable.
 - report_scope — stapel_moderation.services.report_scope
   instead of: trusting scope_key from the report request
-  The scope a report's case takes: the content reader's scope_key when it answers one (a different client scope raises ScopeMismatch), else the client's.
+  The scope a report's case takes: the content reader's scope_key when it answers one, "" included (a different client scope raises ScopeMismatch); else the client's, or "" when MODERATOR_SCOPES is on.
 - screen_draft — stapel_moderation.services.screen_draft
   instead of: calling llm.complete from the composer view, publishing first and moderating afterwards
   Screen an UNPUBLISHED draft inline and answer whether it may be published — the synchronous half, for the composer that wants a refusal before anything goes out. A refusal persists a real case and comes back with an appeal address; an approval persists nothing, so the human queue never fills with cleared drafts.

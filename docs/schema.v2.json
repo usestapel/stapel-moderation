@@ -1578,6 +1578,19 @@
               }
             },
             "description": ""
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "x-stapel-errors": [
+              "error.503.moderation_scope_unavailable"
+            ]
           }
         }
       },
@@ -1890,7 +1903,8 @@
             },
             "description": "Service Unavailable",
             "x-stapel-errors": [
-              "error.503.moderation_content_unavailable"
+              "error.503.moderation_content_unavailable",
+              "error.503.moderation_scope_unavailable"
             ]
           }
         }

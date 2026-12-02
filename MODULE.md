@@ -61,24 +61,27 @@ a plain dict, never an ABC.
 #### A case's scope comes from the content (0.9.2)
 
 When the `content_function` answers a `scope_key`, a report's case takes
-THAT scope. A report naming a different `scope_key` is refused 400
+THAT scope — `""` included: an unscoped target is an answer, not a silence.
+A report naming a different `scope_key` is refused 400
 `error.400.moderation_scope_mismatch` — not silently corrected, because a
 mismatch is either a stale client or a report routed into another scope's
 queue, and both should be loud. A report that names no scope, or names the
-right one, is accepted. A reader that answers no `scope_key` keeps the old
-behaviour: the client's value is used (logged as unverified when
-`MODERATOR_SCOPES` is on). Evidence types have no reader, so their scope is
+right one, is accepted. A reader whose answer has no `scope_key` key keeps
+the old behaviour with `MODERATOR_SCOPES` off (the client's value); with it
+on, the client's value is not taken and the case is filed unscoped (all-scope
+moderators only), logged. Evidence types have no reader, so their scope is
 always the reporter's word — `W011` says so when per-scope moderators are on.
 
 `moderation.submit` and intake events still take `scope_key` from their
 payload: those come from the owning module over the bus, not from a client.
 
-**Existing cases are not rewritten.** A case opened before 0.9.2 keeps the
-scope it was filed with, even if a reporter chose it; nothing here guesses a
-correction. A later report about the same target joins that open case. A host
-that suspects misrouted cases compares each open case's `scope_key` with its
-target's reader (`services.fetch_content(...).extra["scope_key"]`) and
-resolves or re-files the case by hand.
+**A stale scope moves on the next report.** A report whose reader answers a
+scope joins the target's open case; when that case was filed under another
+scope (a pre-0.9.2 row a reporter routed, a stale intake fact), the case
+moves to the content's scope and the report's `reported` audit row carries
+`rescoped_from`. Cases nobody reports again keep their scope: a host that
+suspects misrouted cases compares each open case's `scope_key` with its
+target's reader (`services.fetch_content(...).extra["scope_key"]`).
 
 #### Evidence-based types (0.2.0)
 
@@ -204,19 +207,26 @@ code here.
 Off by default: a mandate holder moderates every scope. A host whose
 moderators each work some scopes (a tenant, a workspace) names a comm
 Function `{user_id, action} -> {"all": true} | {"scopes": [...]}`. Then the
-mandate is necessary and no longer sufficient: the queue, stats and appeal
-queue list only the granted scopes (a `?scope_key=` filter narrows inside the
-grant, it never widens it), and the case card, audit trail, claim, release,
-verdict, rescan, appeal resolution and a sanction tied to a `case_id` are held
-to the case's STORED `scope_key` (`authz.authorize(case=...)`). A case
-outside the grant answers 404 — the same as no case. A Function that cannot
-answer is 503 `error.503.moderation_scope_unavailable`, never "every scope".
-An unscoped case (`scope_key=""`) is reachable only by an all-scope moderator
-unless the host lists `""`.
+mandate is necessary and no longer sufficient: the queue, stats, appeal
+queue, sanction list and the Django admin changelists show only the granted
+scopes (a `?scope_key=` filter narrows inside the grant, it never widens it),
+and the case card, audit trail, claim, release, verdict, rescan, appeal
+resolution and sanction lift are held to the case's STORED `scope_key`
+(`authz.authorize(case=...)`). A row outside the grant answers 404 — the same
+as no row. A Function that cannot answer — whatever its transport raises — is
+503 `error.503.moderation_scope_unavailable`, never "every scope", and a
+missing row answers the same 503 so an outage tells nothing apart. The grant
+is asked on every request and never cached: a revoked grant stops working on
+the next call. An unscoped case (`scope_key=""`) is reachable only by an
+all-scope moderator unless the host lists `""`.
 
-Not scoped: `GET /sanctions`, a standalone sanction without `case_id`, and
-lifting one. A sanction is account-level (its own `scope` field says where it
-bites); give the sanction mandate to all-scope leads only.
+Sanctions are account-level (a suspension ends every session), and the
+sanction mandate is the same HIGH clearance as deciding a case, so roles
+cannot split them. With the gate on, a moderator of some scopes issues a
+sanction only with a `case_id` in the grant and only on that case's
+`subject_user_id`; a sanction without a case opens or joins a case of any
+scope, so it takes an all-scope grant (403 `error.403.moderation_forbidden`
+otherwise). A verdict's own `sanction` always lands on the case's subject.
 
 ## Comm surface
 

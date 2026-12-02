@@ -4,18 +4,23 @@
 
 Patch. No migration. Requires stapel-core 0.99.2. Every change is additive
 or closes a hole; the default configuration behaves as 0.9.1 except that a
-report can no longer pick another scope's queue.
+case's scope now comes from the target's reader when it answers one: a report
+naming another scope is refused, a report naming none takes the content's,
+and a report joining an open case filed under another scope moves that case.
 
 ### Fixed — a report's scope comes from the content, not from the client
 
 `Case.scope_key` was whatever the reporting client sent, so a reporter could
 file a complaint about one scope's content into another scope's queue. When
 the target's `content_function` answers a `scope_key`, the case now takes
-THAT scope; a report naming a different one is refused 400
+THAT scope — `""` included, which is an answer (an unscoped target), not a
+silence; a report naming a different one is refused 400
 `error.400.moderation_scope_mismatch` (`services.ScopeMismatch`). A report
-naming no scope or the right one is unchanged. A reader that answers no
-`scope_key` keeps the client's value (contract: a scoped target SHOULD return
-it). Existing cases are not rewritten — see MODULE.md.
+naming no scope takes the content's. A reader whose answer has no `scope_key`
+key keeps the client's value with `MODERATOR_SCOPES` off, and files the case
+unscoped with it on. A report that joins an open case filed under another
+scope moves the case to the content's scope; its `reported` audit row carries
+`rescoped_from`. Cases nobody reports again are not rewritten.
 
 ### Added — verdict facts carry the scope
 
@@ -27,12 +32,19 @@ a scope other than its content's.
 ### Added — per-scope moderators (`MODERATOR_SCOPES`, off by default)
 
 A host comm Function `{user_id, action} -> {"all": true} | {"scopes": [...]}`.
-When set, the queue, stats and appeal queue list only granted scopes, and the
-case card, audit trail, claim, release, verdict, rescan, appeal resolution and
-a sanction tied to a case are held to the case's stored scope (404 outside
-the grant; 503 `error.503.moderation_scope_unavailable` when the Function
-cannot answer). `W011` warns when evidence-based types — whose scope is the
-reporter's word — run beside it.
+When set, the queue, stats, appeal queue, sanction list and the Django admin
+changelists show only granted scopes, and the case card, audit trail, claim,
+release, verdict, rescan, appeal resolution and sanction lift are held to the
+case's stored scope (404 outside the grant, the same as a missing row; 503
+`error.503.moderation_scope_unavailable` when the Function cannot answer,
+whatever its transport raises, and for a missing row too, so an outage does
+not tell the two apart). A moderator of some scopes issues a sanction only
+with a `case_id` in the grant and only on that case's subject; a sanction
+without a case — which opens or joins a case of any scope and bites
+account-wide — takes an all-scope grant (403 otherwise). The grant is asked
+per request, never cached. `scopes` that is not a list is an empty grant.
+`W011` warns when evidence-based types — whose scope is the reporter's word —
+run beside it.
 
 ## [0.9.1] — 2026-11-20
 

@@ -374,3 +374,64 @@ def captured_notifications(monkeypatch):
         "stapel_core.notifications.publish.request_notification", _fake, raising=False
     )
     return sent
+
+
+# ── Per-scope moderators (MODERATOR_SCOPES) ─────────────────────────
+
+#: user pk -> the scopes that moderator works. ``None`` = every scope.
+_GRANTS: dict = {}
+
+
+@pytest.fixture
+def scope_gate(settings):
+    """Register a host's ``MODERATOR_SCOPES`` Function and switch it on."""
+    from stapel_core.comm import function
+
+    _GRANTS.clear()
+
+    @function("host.moderator_scopes")
+    def _scopes(payload):
+        held = _GRANTS.get(str(payload["user_id"]), [])
+        if held is None:
+            return {"all": True}
+        return {"scopes": list(held)}
+
+    settings.STAPEL_MODERATION = {"MODERATOR_SCOPES": "host.moderator_scopes"}
+    return _GRANTS
+
+
+@pytest.fixture
+def two_cases(content_double, llm_double, author_user):
+    """One queued case in ``alpha`` and one in ``beta``, of a target type
+    whose reader serves any key and names its scope."""
+    from stapel_core.comm import function, mutate_and_emit
+
+    from stapel_moderation import services
+    from stapel_moderation.models import CaseState
+    from stapel_moderation.registry import register_target_type
+
+    homes = {"42": "alpha", "43": "beta"}
+
+    @function("notes.moderation_content")
+    def _content(payload):
+        key = payload["note_id"]
+        if key not in homes:
+            raise LookupError(key)
+        return {"text": "A note.", "author_id": str(author_user.pk), "scope_key": homes[key]}
+
+    register_target_type(
+        "note",
+        {"id_field": "note_id", "content_function": "notes.moderation_content"},
+    )
+    llm_double["envelope"]["result"]["decision"] = "needs_review"
+    cases = []
+    for key, scope in homes.items():
+        with mutate_and_emit() as emit_event:
+            case, _ = services.open_case(
+                "note", key, origin="submission", scope_key=scope, emit_event=emit_event
+            )
+            services.start_screening(case, emit_event=emit_event)
+        case.refresh_from_db()
+        assert case.state == CaseState.QUEUED
+        cases.append(case)
+    return tuple(cases)

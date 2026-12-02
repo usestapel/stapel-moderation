@@ -39,6 +39,7 @@ from .authz import (
     ScopeAccessUnavailable,
     authorize,
     moderator_scopes,
+    _scope_allows,
 )
 from .conf import moderation_settings
 from .errors import (
@@ -55,6 +56,7 @@ from .errors import (
     ERR_400_UNKNOWN_REASON,
     ERR_400_UNKNOWN_TARGET_TYPE,
     ERR_403_CANNOT_REPORT,
+    ERR_403_FORBIDDEN,
     ERR_403_NOT_APPELLANT,
     ERR_403_SAME_ACTOR,
     ERR_404_APPEAL_NOT_FOUND,
@@ -234,10 +236,13 @@ def _case_refusal(request, action, case):
     The scope asked about is the case's stored ``scope_key`` — never one the
     request names. A case outside the asker's scopes is 404, the same answer
     as no case at all: a moderator of one scope learns nothing about
-    another's queue. ``None`` means go ahead.
+    another's queue. ``None`` means go ahead. The grant is asked even for a
+    missing case, so an outage of the scope Function answers 503 for both and
+    does not tell an existing case from a missing one.
     """
     if case is None:
-        return StapelErrorResponse(404, ERR_404_CASE_NOT_FOUND)
+        _grant, refusal = _scopes(request, action)
+        return refusal or StapelErrorResponse(404, ERR_404_CASE_NOT_FOUND)
     answer = authorize(principal=Principal.from_request(request), action=action, case=case)
     if answer == UNAVAILABLE:
         return StapelErrorResponse(503, ERR_503_SCOPE_UNAVAILABLE)
@@ -711,7 +716,11 @@ class SanctionListCreateView(SerializerSeamMixin, APIView):
         query = SanctionQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         data = query.validated_data
+        scopes, refusal = _scopes(request, self.mandate_action)
+        if refusal is not None:
+            return refusal
         rows = services.list_sanctions(
+            scopes=scopes,
             subject_user_id=data.get("subject_user_id"),
             state=data.get("state") or "",
             before=data.get("before"),
@@ -730,18 +739,30 @@ class SanctionListCreateView(SerializerSeamMixin, APIView):
         # view=MID), so the second question is asked here rather than by
         # widening the view's permission class to the stricter of the two.
         if authorize(principal=Principal.from_request(request), action="sanction.issue") != ALLOW:
-            return StapelErrorResponse(403, "error.403.moderation_forbidden")
+            return StapelErrorResponse(403, ERR_403_FORBIDDEN)
 
         payload = self.get_request_serializer_class()(data=request.data)
         payload.is_valid(raise_exception=True)
         data = payload.validated_data
 
+        # With MODERATOR_SCOPES on, a moderator of some scopes sanctions only
+        # the subject of a case in one of them. A sanction without a case
+        # opens (or joins) a case of any scope and bites account-wide, so it
+        # takes an all-scope grant.
+        scopes, refusal = _scopes(request, "sanction.issue")
+        if refusal is not None:
+            return refusal
         case = None
         if data.get("case_id"):
             case = Case.objects.filter(pk=data["case_id"]).first()
             refusal = _case_refusal(request, "sanction.issue", case)
             if refusal is not None:
                 return refusal
+        if scopes is not None and (
+            case is None
+            or str(case.subject_user_id or "") != str(data["subject_user_id"])
+        ):
+            return StapelErrorResponse(403, ERR_403_FORBIDDEN)
 
         sanction = services.issue_standalone_sanction(
             subject_user_id=data["subject_user_id"],
@@ -778,8 +799,12 @@ class SanctionLiftView(SerializerSeamMixin, APIView):
     def post(self, request, sanction_id):
         payload = self.get_request_serializer_class()(data=request.data or {})
         payload.is_valid(raise_exception=True)
-        sanction = Sanction.objects.filter(pk=sanction_id).first()
-        if sanction is None:
+        scopes, refusal = _scopes(request, self.mandate_action)
+        if refusal is not None:
+            return refusal
+        sanction = Sanction.objects.select_related("case").filter(pk=sanction_id).first()
+        # A sanction of a case outside the grant is the same answer as none.
+        if sanction is None or not _scope_allows(scopes, sanction.case.scope_key):
             return StapelErrorResponse(404, ERR_404_SANCTION_NOT_FOUND)
         sanction = services.lift_sanction(
             sanction,
@@ -842,7 +867,8 @@ class AppealResolveView(SerializerSeamMixin, APIView):
 
         appeal = Appeal.objects.select_related("case", "sanction").filter(pk=appeal_id).first()
         if appeal is None:
-            return StapelErrorResponse(404, ERR_404_APPEAL_NOT_FOUND)
+            _grant, refusal = _scopes(request, self.mandate_action)
+            return refusal or StapelErrorResponse(404, ERR_404_APPEAL_NOT_FOUND)
         refusal = _case_refusal(request, self.mandate_action, appeal.case)
         if refusal is not None:
             return StapelErrorResponse(

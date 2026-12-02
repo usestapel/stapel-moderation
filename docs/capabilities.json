@@ -550,7 +550,7 @@
       "name": "report_scope",
       "kind": "gate_function",
       "path": "stapel_moderation.services.report_scope",
-      "intent": "The scope a report's case takes: the content reader's scope_key when it answers one (a different client scope raises ScopeMismatch), else the client's.",
+      "intent": "The scope a report's case takes: the content reader's scope_key when it answers one, \"\" included (a different client scope raises ScopeMismatch); else the client's, or \"\" when MODERATOR_SCOPES is on.",
       "instead_of": [
         "trusting scope_key from the report request"
       ]

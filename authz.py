@@ -138,12 +138,15 @@ def moderator_scopes(principal: Principal, action: str) -> Optional[frozenset]:
     Off by default (``STAPEL_MODERATION["MODERATOR_SCOPES"] = ""``): a mandate
     holder moderates every scope, as before. When a host names a comm
     Function there, it is asked ``{"user_id", "action"}`` and answers
-    ``{"all": true}`` or ``{"scopes": [scope_key, ...]}``; anything else is an
-    empty grant. A case with an empty ``scope_key`` is reachable only by an
-    all-scope moderator unless the host lists ``""``.
+    ``{"all": true}`` or ``{"scopes": [scope_key, ...]}``; anything else
+    (``scopes`` that is not a list included) is an empty grant. A case with
+    an empty ``scope_key`` is reachable only by an all-scope moderator unless
+    the host lists ``""``. Asked on every request, never cached: a revoked
+    grant stops working on the next call.
 
-    Fails CLOSED: a Function that cannot answer raises
-    :class:`ScopeAccessUnavailable` (503), never "every scope".
+    Fails CLOSED: a Function that cannot answer — whatever its transport
+    raises — raises :class:`ScopeAccessUnavailable` (503), never "every
+    scope".
     """
     from .conf import moderation_settings
 
@@ -153,18 +156,21 @@ def moderator_scopes(principal: Principal, action: str) -> Optional[frozenset]:
     if principal.user_id is None:
         return frozenset()
 
-    from stapel_core.comm import CommError, call
+    from stapel_core import comm
 
     try:
-        answer = call(name, {"user_id": str(principal.user_id), "action": action}) or {}
-    except (CommError, LookupError) as exc:
+        answer = comm.call(name, {"user_id": str(principal.user_id), "action": action}) or {}
+    except Exception as exc:
         logger.error("moderation: %s could not answer for %s", name, action)
         raise ScopeAccessUnavailable(name) from exc
     if not isinstance(answer, dict):
         return frozenset()
     if answer.get("all") is True:
         return None
-    return frozenset(str(s) for s in (answer.get("scopes") or ()) if s is not None)
+    granted = answer.get("scopes")
+    if not isinstance(granted, (list, tuple)):
+        return frozenset()
+    return frozenset(str(s) for s in granted if s is not None)
 
 
 def _scope_allows(scopes: Optional[frozenset], scope_key) -> bool:

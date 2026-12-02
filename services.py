@@ -771,41 +771,52 @@ def close_subject_gone(case, *, actor_id=None, note: str = "") -> None:
 # ── Complaints ───────────────────────────────────────────────────────
 
 
-def _content_scope(policy: dict, content: TargetContent) -> str:
-    """The scope a target's owner says its content lives in, or ``""``.
+def _content_scope(policy: dict, content: TargetContent) -> Optional[str]:
+    """The scope a target's owner says its content lives in.
 
-    Only a ``content_function`` answer counts. An evidence blob is the
+    ``None`` when nobody answered: an evidence type (the blob is the
     reporter's own attestation, so a ``scope_key`` in it is a claim, not a
-    read.
+    read) or a reader whose answer has no ``scope_key`` key. ``""`` is an
+    ANSWER — an unscoped target — and is as authoritative as any other.
     """
     if policy.get("evidence"):
-        return ""
-    return str((content.extra or {}).get("scope_key") or "")
+        return None
+    extra = content.extra or {}
+    if "scope_key" not in extra:
+        return None
+    return str(extra.get("scope_key") or "")
 
 
 def report_scope(policy: dict, content: TargetContent, requested: str = "") -> str:
     """The scope a report's case takes.
 
-    A scoped target's reader SHOULD return ``scope_key``; when it does, that
-    is the case's scope, and a client naming another one is refused
-    (:class:`ScopeMismatch`) rather than silently corrected — a mismatch is a
-    client bug or a routing attempt, and both deserve to be loud. A reader
-    that returns no scope leaves the client's value in place.
+    A scoped target's reader SHOULD return ``scope_key`` (``""`` for an
+    unscoped target); when it does, that is the case's scope, and a client
+    naming another one is refused (:class:`ScopeMismatch`) rather than
+    silently corrected — a mismatch is a client bug or a routing attempt, and
+    both deserve to be loud.
+
+    A reader that returns no ``scope_key`` at all leaves the client's value in
+    place — unless ``MODERATOR_SCOPES`` is on: then the scope decides which
+    moderators read the complaint and decide the content, so an unverified
+    client value is not taken and the case is unscoped (all-scope moderators
+    only). Evidence types keep the reporter's word (``W011``).
     """
     from .conf import moderation_settings
 
     requested = str(requested or "")
     owned = _content_scope(policy, content)
-    if not owned:
+    if owned is None:
         if requested and moderation_settings.MODERATOR_SCOPES and not policy.get("evidence"):
             logger.warning(
                 "moderation: a report names scope %r but its target's reader "
-                "answers no scope_key; the client's scope is used unverified",
+                "answers no scope_key; the case is filed unscoped",
                 requested,
             )
+            return ""
         return requested
     if requested and requested != owned:
-        raise ScopeMismatch(f"{requested} != {owned}")
+        raise ScopeMismatch("scope_key differs from the target's")
     return owned
 
 
@@ -850,6 +861,7 @@ def submit_report(
     if content.author_id and reporter_id and str(content.author_id) == str(reporter_id):
         raise OwnContent(target_key)
     scope_key = report_scope(policy, content, scope_key)
+    authoritative = _content_scope(policy, content) is not None
 
     now = timezone.now()
     with mutate_and_emit() as emit_event:
@@ -886,7 +898,22 @@ def submit_report(
             subject_user_id=case.subject_user_id or (content.author_id or None),
         )
         case.refresh_from_db()
-        _log(case, CaseEventKind.REPORTED, actor_id=reporter_id, reason_code=reason_code)
+        rescoped = {}
+        if authoritative and case.scope_key != scope_key:
+            # An open case filed under a scope the content does not live in
+            # (a pre-0.9.2 row, a stale intake fact): the reader is the
+            # authority, so the case moves rather than pinning this report,
+            # and the move is audited on the report that caused it.
+            rescoped = {"rescoped_from": case.scope_key}
+            Case.objects.filter(pk=case.pk).update(scope_key=scope_key)
+            case.refresh_from_db()
+        _log(
+            case,
+            CaseEventKind.REPORTED,
+            actor_id=reporter_id,
+            reason_code=reason_code,
+            **rescoped,
+        )
         events.emit_report_received(report, case, emit_event=emit_event)
 
         # A brand-new case earns a screening; joining an existing one does not
@@ -1909,13 +1936,18 @@ def queue_stats(*, scopes=None) -> dict:
     }
 
 
-def list_sanctions(*, subject_user_id=None, state: str = "", before=None, limit=None):
-    """One keyset page of sanctions."""
+def list_sanctions(
+    *, subject_user_id=None, state: str = "", before=None, limit=None, scopes=None
+):
+    """One keyset page of sanctions; ``scopes`` (``None`` = every scope) is
+    the asking moderator's grant, held to each sanction's case."""
     from .conf import moderation_settings
 
     cap = int(moderation_settings.MAX_PAGE_SIZE)
     limit = max(1, min(int(limit or cap), cap))
     qs = Sanction.objects.all()
+    if scopes is not None:
+        qs = qs.filter(case__scope_key__in=list(scopes))
     if subject_user_id:
         qs = qs.filter(subject_user_id=subject_user_id)
     if state:
