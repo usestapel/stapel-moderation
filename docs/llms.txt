@@ -1,8 +1,8 @@
-# stapel-moderation 0.9.1
+# stapel-moderation 0.9.2
 
 The fleet's single producer of moderation verdicts: one target-generic queue over listings, reviews, chat messages and profiles, keyed by an opaque (target_type, target_key) and driven by a host-registered policy per type. One Case per target however many people complain, one status vocabulary in the whole module, an append-only Verdict and an append-only CaseEvent audit trail whose mutations are FORBIDDEN by mandate declaration. Screening is a comm-Task (deterministic rules, then schema-constrained llm.complete) with a closed hold-for-a-human default when the automation cannot answer. Resolution ACTS on the target by emitting moderation.completed, which stapel-listings and stapel-reviews already consume. Sanctions carry a kind, a scope, a reason, a clock, an appeal and an audit trail, and they bite through core's cross-service user blacklist — the hook every request path already checked and nobody had ever called. Plus DSA artefacts generated from the registries: a public policy disclosure, a statement of reasons on every takedown, an acknowledgement to every complainant, and an internal appeal heard by a different moderator.
 
-Contract: axes 11 · surface 67 · extension points 6 · operations 18 · error codes 71.
+Contract: axes 12 · surface 69 · extension points 6 · operations 18 · error codes 73.
 Generated from docs/capabilities.json by `stapel-llms-txt` — do not edit; drift-gated by `make contract-check`.
 
 ## Configuration axes — what a product switches on
@@ -13,6 +13,8 @@ Settings keys; `default` is what you get by saying nothing. Turning an axis off 
   On. The moderator who decided a case cannot decide the appeal against it — an internal complaint system heard by the same person is a formality. A team with one moderator turns it off knowingly rather than discovering that its appeals rubber-stamp themselves.
 - AUTO_RESOLVE_STALE_QUEUE [enum, default null] — Auto-approve cases nobody reviewed
   Off, and the setting mostly exists so that 'we do not do this' is something an auditor can read. The predecessor system swept every unreviewed case — including the ones its model had explicitly flagged for a human — into automatic approval every five minutes, which meant human review existed on the org chart and nowhere else. Setting a number here prints a startup warning.
+- MODERATOR_SCOPES [enum, default ""] — Moderators limited to their own area
+  Off: every moderator sees every area. Named, the product says which areas each moderator works, and the queue, case cards, decisions and appeals are held to the area the content really lives in. If that answer cannot be had, moderators get a retry error, never everything.
 - ON_SCREENING_FAILURE [enum, default "hold"] — What happens when the automatic reviewer is down
   Hold: the case goes to the human queue and nothing is published without a decision. The alternatives exist and are named — approve trades safety for availability, reject trades the other way — and choosing either prints a startup warning saying so, because the predecessor system published unmoderated listings roughly half an hour after its model went down and nothing anywhere said that was happening.
 - ON_SCREENING_UNAVAILABLE [enum, default "hold"] — What happens with no automatic reviewer configured at all
@@ -44,6 +46,12 @@ This is the answer to "does Stapel already have something for X?". `instead of` 
   Ask the type's can_report callback whether this reporter may file. Fail-OPEN when unset; a callback that raises blocks the write rather than defaulting to permissive.
 - check_can_view_content — stapel_moderation.registry.check_can_view_content
   Ask the type's can_view_content callback about a moderator's read. Fail-OPEN by design — the caller already cleared the staff mandate, and blanking the card hides content from the person paid to look at it.
+- moderator_scopes — stapel_moderation.authz.moderator_scopes
+  instead of: filtering the queue by a scope_key the client sends
+  The scopes a moderator works per the host's MODERATOR_SCOPES Function (None = every scope); fails closed with ScopeAccessUnavailable.
+- report_scope — stapel_moderation.services.report_scope
+  instead of: trusting scope_key from the report request
+  The scope a report's case takes: the content reader's scope_key when it answers one (a different client scope raises ScopeMismatch), else the client's.
 - screen_draft — stapel_moderation.services.screen_draft
   instead of: calling llm.complete from the composer view, publishing first and moderating afterwards
   Screen an UNPUBLISHED draft inline and answer whether it may be published — the synchronous half, for the composer that wants a refusal before anything goes out. A refusal persists a real case and comes back with an appeal address; an approval persists nothing, so the human queue never fills with cleared drafts.
@@ -240,7 +248,7 @@ Paths are relative to `/moderation/api/v1/`.
 - POST /sanctions/{sanction_id}/lift — moderation_api_v1_sanctions_lift_create
 - GET /sanctions — moderation_api_v1_sanctions_list
 
-## Error codes (71) — the StapelError envelope
+## Error codes (73) — the StapelError envelope
 Render `t(code, params)`; branch UX on the remediation. Localized text lives in docs/errors.<lang>.md, not here.
 - error.400.bad_request [400] fix_input
 - error.400.captcha_invalid [400] retry
@@ -267,6 +275,7 @@ Render `t(code, params)`; branch UX on the remediation. Localized text lives in 
 - error.400.moderation_invalid_transition [400] verify
 - error.400.moderation_own_content [400] verify
 - error.400.moderation_reason_not_applicable [400] fix_input
+- error.400.moderation_scope_mismatch [400] fix_input
 - error.400.moderation_unknown_reason [400] fix_input
 - error.400.moderation_unknown_target_type [400] fix_input
 - error.400.too_many_ids [400] fix_input {requested,limit}
@@ -313,3 +322,4 @@ Render `t(code, params)`; branch UX on the remediation. Localized text lives in 
 - error.500.internal [500] contact_support
 - error.503.mandate_unavailable [503] retry
 - error.503.moderation_content_unavailable [503] wait_and_retry
+- error.503.moderation_scope_unavailable [503] wait_and_retry

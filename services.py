@@ -118,6 +118,15 @@ class CannotReport(ModerationError):
     """The target policy's ``can_report`` callback said no."""
 
 
+class ScopeMismatch(ModerationError):
+    """A report named a scope other than the one its target lives in.
+
+    The target's content reader is the authority on where the content lives;
+    a client that names a different scope is either stale or routing the
+    complaint into another scope's queue.
+    """
+
+
 class ReasonNotApplicable(ModerationError):
     """A real reason code, but not one this target type accepts.
 
@@ -762,6 +771,44 @@ def close_subject_gone(case, *, actor_id=None, note: str = "") -> None:
 # ── Complaints ───────────────────────────────────────────────────────
 
 
+def _content_scope(policy: dict, content: TargetContent) -> str:
+    """The scope a target's owner says its content lives in, or ``""``.
+
+    Only a ``content_function`` answer counts. An evidence blob is the
+    reporter's own attestation, so a ``scope_key`` in it is a claim, not a
+    read.
+    """
+    if policy.get("evidence"):
+        return ""
+    return str((content.extra or {}).get("scope_key") or "")
+
+
+def report_scope(policy: dict, content: TargetContent, requested: str = "") -> str:
+    """The scope a report's case takes.
+
+    A scoped target's reader SHOULD return ``scope_key``; when it does, that
+    is the case's scope, and a client naming another one is refused
+    (:class:`ScopeMismatch`) rather than silently corrected — a mismatch is a
+    client bug or a routing attempt, and both deserve to be loud. A reader
+    that returns no scope leaves the client's value in place.
+    """
+    from .conf import moderation_settings
+
+    requested = str(requested or "")
+    owned = _content_scope(policy, content)
+    if not owned:
+        if requested and moderation_settings.MODERATOR_SCOPES and not policy.get("evidence"):
+            logger.warning(
+                "moderation: a report names scope %r but its target's reader "
+                "answers no scope_key; the client's scope is used unverified",
+                requested,
+            )
+        return requested
+    if requested and requested != owned:
+        raise ScopeMismatch(f"{requested} != {owned}")
+    return owned
+
+
 def submit_report(
     *,
     target_type: str,
@@ -802,6 +849,7 @@ def submit_report(
     content = fetch_content(target_type, target_key, policy=policy, evidence=evidence)
     if content.author_id and reporter_id and str(content.author_id) == str(reporter_id):
         raise OwnContent(target_key)
+    scope_key = report_scope(policy, content, scope_key)
 
     now = timezone.now()
     with mutate_and_emit() as emit_event:
@@ -1764,8 +1812,13 @@ def list_cases(
     error_class: str = "",
     before=None,
     limit=None,
+    scopes=None,
 ):
     """One keyset page of the cross-target queue.
+
+    ``scopes`` is the asking moderator's grant (``authz.moderator_scopes``):
+    ``None`` = every scope. The ``scope_key`` filter narrows inside it and is
+    never a grant of its own.
 
     Cross-target **by construction**: one table, one index
     ``(state, severity, -created_at)``, one ``LIMIT`` in the database. Legacy
@@ -1784,6 +1837,8 @@ def list_cases(
     limit = max(1, min(int(limit or cap), cap))
 
     qs = Case.objects.all()
+    if scopes is not None:
+        qs = qs.filter(scope_key__in=list(scopes))
     if state:
         qs = qs.filter(state=state)
     if target_type:
@@ -1808,25 +1863,32 @@ def list_cases(
     return list(qs.select_related("last_verdict").order_by("-created_at")[:limit])
 
 
-def queue_stats() -> dict:
-    """Counters for the console header and DSA Art. 24(1) reporting."""
+def queue_stats(*, scopes=None) -> dict:
+    """Counters for the console header and DSA Art. 24(1) reporting.
+
+    ``scopes`` (``None`` = every scope) confines the counts to the asking
+    moderator's grant.
+    """
     from django.db.models import Count
 
+    cases = Case.objects.all()
+    if scopes is not None:
+        cases = cases.filter(scope_key__in=list(scopes))
     by_state = {
         row["state"]: row["n"]
-        for row in Case.objects.values("state").annotate(n=Count("id"))
+        for row in cases.values("state").annotate(n=Count("id"))
     }
     by_target = {
         row["target_type"]: row["n"]
-        for row in Case.objects.values("target_type").annotate(n=Count("id"))
+        for row in cases.values("target_type").annotate(n=Count("id"))
     }
     by_severity = {
         str(row["severity"]): row["n"]
-        for row in Case.objects.values("severity").annotate(n=Count("id"))
+        for row in cases.values("severity").annotate(n=Count("id"))
     }
     by_error_class = {
         row["last_error_class"]: row["n"]
-        for row in Case.objects.filter(state=CaseState.DLQ)
+        for row in cases.filter(state=CaseState.DLQ)
         .exclude(last_error_class="")
         .values("last_error_class")
         .annotate(n=Count("id"))
@@ -1863,13 +1925,18 @@ def list_sanctions(*, subject_user_id=None, state: str = "", before=None, limit=
     return list(qs.order_by("-created_at")[:limit])
 
 
-def list_appeals(*, state: str = "", appellant_id=None, before=None, limit=None):
-    """One keyset page of appeals."""
+def list_appeals(
+    *, state: str = "", appellant_id=None, before=None, limit=None, scopes=None
+):
+    """One keyset page of appeals; ``scopes`` (``None`` = every scope) is the
+    asking moderator's grant, held to each appeal's case."""
     from .conf import moderation_settings
 
     cap = int(moderation_settings.MAX_PAGE_SIZE)
     limit = max(1, min(int(limit or cap), cap))
     qs = Appeal.objects.all()
+    if scopes is not None:
+        qs = qs.filter(case__scope_key__in=list(scopes))
     if state:
         qs = qs.filter(state=state)
     if appellant_id:
@@ -2066,6 +2133,7 @@ __all__ = [
     "ReasonNotApplicable",
     "SameActor",
     "SanctionNotActive",
+    "ScopeMismatch",
     "TargetContent",
     "TargetNotFound",
     "active_sanctions",
@@ -2091,6 +2159,7 @@ __all__ = [
     "policy_disclosure",
     "record_verdict",
     "release_case",
+    "report_scope",
     "resolve_appeal",
     "resolve_case",
     "rescan_case",

@@ -589,6 +589,37 @@ def check_llm_provider(app_configs, **kwargs):
     return []
 
 
+@checks.register(checks.Tags.security)
+def check_scoped_evidence_types(app_configs, **kwargs):
+    """W011: per-scope moderators beside targets whose scope nobody can confirm.
+
+    With ``MODERATOR_SCOPES`` on, a case's scope decides which moderators see
+    it, and the scope comes from the target's content reader. An evidence
+    type has no reader: its content and its scope are the reporter's word, so
+    a reporter still chooses which scope's queue the complaint lands in.
+    """
+    from .conf import moderation_settings
+    from .registry import get_target_types, resolve_policy
+
+    if not str(moderation_settings.MODERATOR_SCOPES or ""):
+        return []
+    evidence_types = sorted(
+        name for name in get_target_types() if resolve_policy(name)["evidence"]
+    )
+    if not evidence_types:
+        return []
+    return [checks.Warning(
+        "STAPEL_MODERATION['MODERATOR_SCOPES'] holds moderators to a case's "
+        "scope, but these evidence-based target types have no content reader "
+        "to name one, so the reporter's scope_key is used unverified: "
+        + ", ".join(evidence_types) + ".",
+        hint="Narrow who may report such a target with its can_report "
+             "callback, or serve the content (content_function answering "
+             "scope_key) instead of taking evidence.",
+        id="stapel_moderation.W011",
+    )]
+
+
 __all__ = [
     "check_anonymous_reports",
     "check_auto_resolve",
@@ -599,6 +630,7 @@ __all__ = [
     "check_screen_draft_timeout",
     "check_notification_types",
     "check_screening_failure_policy",
+    "check_scoped_evidence_types",
     "check_target_types",
     "check_verdict_consumers",
 ]

@@ -8,6 +8,7 @@
   "error.400.moderation_invalid_transition": "Кейс не может перейти в это состояние",
   "error.400.moderation_own_content": "Нельзя пожаловаться на собственный контент",
   "error.400.moderation_reason_not_applicable": "Эта причина неприменима к такому объекту",
+  "error.400.moderation_scope_mismatch": "Этот контент не относится к указанной области",
   "error.400.moderation_unknown_reason": "Неизвестная причина жалобы",
   "error.400.moderation_unknown_target_type": "Такие объекты здесь не модерируются",
   "error.403.moderation_cannot_report": "Вы не можете пожаловаться на этот объект",
@@ -26,5 +27,6 @@
   "error.409.moderation_case_resolved": "По этому кейсу уже вынесено решение",
   "error.409.moderation_not_claimant": "Кейс закреплён за другим модератором",
   "error.409.moderation_sanction_not_active": "Эта санкция уже не действует",
-  "error.503.moderation_content_unavailable": "Сейчас не удаётся получить содержимое объекта"
+  "error.503.moderation_content_unavailable": "Сейчас не удаётся получить содержимое объекта",
+  "error.503.moderation_scope_unavailable": "Сейчас не удаётся проверить ваши области модерации"
 }

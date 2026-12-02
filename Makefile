@@ -22,11 +22,12 @@ PYTHON ?= python3
 # Emit the contract triad + capabilities.json + llms.txt, then assemble
 # README.md from docs/readme.md plus everything above.
 #
-# The llms.txt budget is raised from the generator's default 4000 to 7500 —
+# The llms.txt budget is raised from the generator's default 4000 to 7800 —
 # above the 5000 that stapel-forms and stapel-recordings take, below
-# stapel-auth's 8000. The measured document is ~7120 tokens and the bulk of
-# it is the 61-entry usage surface (3495) plus the error catalogue (926)
-# plus 11 config axes (1105). That size is the module, not padding: a
+# stapel-auth's 8000. The measured document is ~7580 tokens and the bulk of
+# it is the 69-entry usage surface (3820) plus the error catalogue (978)
+# plus 12 config axes (1193); the last raise (7500 -> 7800) bought the
+# per-scope moderator gate (MODERATOR_SCOPES, moderator_scopes, report_scope). That size is the module, not padding: a
 # moderation service whose whole contract is "call these services instead of
 # writing your own version of them" has a large surface by construction, and
 # the axes are the settings that decide whether unscreened content reaches
@@ -39,7 +40,7 @@ PYTHON ?= python3
 contract:
 	$(PYTHON) -m stapel_moderation._codegen --out docs
 	$(PYTHON) -m stapel_moderation._capabilities --out docs
-	$(PYTHON) -m stapel_tools.llms_txt . --out docs --budget 7500
+	$(PYTHON) -m stapel_tools.llms_txt . --out docs --budget 7800
 	$(PYTHON) -m stapel_tools.readme .
 
 # Drift gate: regenerate into a temp dir and diff against the committed docs/*.
@@ -47,7 +48,7 @@ contract-check:
 	@tmp=$$(mktemp -d); \
 	$(PYTHON) -m stapel_moderation._codegen --out "$$tmp" || { rm -rf "$$tmp"; exit 1; }; \
 	$(PYTHON) -m stapel_moderation._capabilities --out "$$tmp" || { rm -rf "$$tmp"; exit 1; }; \
-	$(PYTHON) -m stapel_tools.llms_txt . --out "$$tmp" --budget 7500 || { rm -rf "$$tmp"; exit 1; }; \
+	$(PYTHON) -m stapel_tools.llms_txt . --out "$$tmp" --budget 7800 || { rm -rf "$$tmp"; exit 1; }; \
 	rc=0; \
 	for f in schema.json schema.v2.json flows.json errors.json capabilities.json llms.txt; do \
 		if ! diff -q "docs/$$f" "$$tmp/$$f" >/dev/null 2>&1; then \

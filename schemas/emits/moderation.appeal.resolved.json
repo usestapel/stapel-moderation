@@ -17,6 +17,10 @@
       "type": "string",
       "format": "uuid"
     },
+    "scope_key": {
+      "type": "string",
+      "description": "The case's scope: the scope_key the target's content reader answered at intake (a reader that answers none leaves the reporter's or intake event's value; empty = unscoped). A consumer that knows its content's scope should ignore a verdict naming another one."
+    },
     "outcome": {
       "type": "string",
       "enum": [

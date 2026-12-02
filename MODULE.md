@@ -48,7 +48,7 @@ a plain dict, never an ABC.
 | `gate` | `GATE_DEFAULT` (`"post"`) | Whether the target is live while under review. |
 | `intake_events` | `()` | Topics that open a case for this type. Subscribed at `ready()` **and** on runtime registration. |
 | `id_field` | `"target_key"` | The payload key the target's `content_function` expects its id under (`listing_id`, `review_id`). |
-| `content_function` | — **required unless `evidence`** | comm Function returning the target's live content. Missing = `E004`. |
+| `content_function` | — **required unless `evidence`** | comm Function returning the target's live content. Missing = `E004`. A scoped target's function SHOULD return `scope_key` (see below). |
 | `evidence` | `False` | This target's content is served by NOBODY, so a report carries the reporter's own snapshot and that is what is screened and shown. Mutually exclusive with `content_function` (`E007`). |
 | `verdict_event` | `"moderation.completed"` | Topic the verdict travels on. Explicit `None` = "this target consumes no verdict", a statement rather than an omission. |
 | `notification_types` | `{}` | `"content_blocked"` → the notification type announcing a takedown. |
@@ -57,6 +57,28 @@ a plain dict, never an ABC.
 | `reasons` | `["*"]` | Which reason codes apply to this type. |
 | `screen` / `media` | `True` / `True` | Run the automatic stage; include images in it. |
 | `severity_floor` | `0` | Minimum queue severity for this type. |
+
+#### A case's scope comes from the content (0.9.2)
+
+When the `content_function` answers a `scope_key`, a report's case takes
+THAT scope. A report naming a different `scope_key` is refused 400
+`error.400.moderation_scope_mismatch` — not silently corrected, because a
+mismatch is either a stale client or a report routed into another scope's
+queue, and both should be loud. A report that names no scope, or names the
+right one, is accepted. A reader that answers no `scope_key` keeps the old
+behaviour: the client's value is used (logged as unverified when
+`MODERATOR_SCOPES` is on). Evidence types have no reader, so their scope is
+always the reporter's word — `W011` says so when per-scope moderators are on.
+
+`moderation.submit` and intake events still take `scope_key` from their
+payload: those come from the owning module over the bus, not from a client.
+
+**Existing cases are not rewritten.** A case opened before 0.9.2 keeps the
+scope it was filed with, even if a reporter chose it; nothing here guesses a
+correction. A later report about the same target joins that open case. A host
+that suspects misrouted cases compares each open case's `scope_key` with its
+target's reader (`services.fetch_content(...).extra["scope_key"]`) and
+resolves or re-files the case by hand.
 
 #### Evidence-based types (0.2.0)
 
@@ -177,7 +199,30 @@ Step-up (`MAX_AGE=900`, `LEVELS=("high",)`) applies to the HIGH actions
 automatically — issuing a ban demands fresh authentication without a line of
 code here.
 
+### Per-scope moderators — `STAPEL_MODERATION["MODERATOR_SCOPES"]` (0.9.2)
+
+Off by default: a mandate holder moderates every scope. A host whose
+moderators each work some scopes (a tenant, a workspace) names a comm
+Function `{user_id, action} -> {"all": true} | {"scopes": [...]}`. Then the
+mandate is necessary and no longer sufficient: the queue, stats and appeal
+queue list only the granted scopes (a `?scope_key=` filter narrows inside the
+grant, it never widens it), and the case card, audit trail, claim, release,
+verdict, rescan, appeal resolution and a sanction tied to a `case_id` are held
+to the case's STORED `scope_key` (`authz.authorize(case=...)`). A case
+outside the grant answers 404 — the same as no case. A Function that cannot
+answer is 503 `error.503.moderation_scope_unavailable`, never "every scope".
+An unscoped case (`scope_key=""`) is reachable only by an all-scope moderator
+unless the host lists `""`.
+
+Not scoped: `GET /sanctions`, a standalone sanction without `case_id`, and
+lifting one. A sanction is account-level (its own `scope` field says where it
+bites); give the sanction mandate to all-scope leads only.
+
 ## Comm surface
+
+The verdict facts `moderation.completed`, `moderation.report.reviewed` and
+`moderation.appeal.resolved` carry the case's `scope_key` (0.9.2, additive). A
+consumer that knows its content's scope ignores a verdict naming another one.
 
 **Emits** (`schemas/emits/`, ids-only): `moderation.case.opened`,
 `moderation.case.queued`, `moderation.completed`,

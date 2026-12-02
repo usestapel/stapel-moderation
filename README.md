@@ -24,13 +24,13 @@ pip install stapel-moderation
 
 | Fact | Value |
 |---|---|
-| Version | `0.9.1` |
+| Version | `0.9.2` |
 | Python | `>=3.11` (3.11, 3.12, 3.13) |
 | HTTP operations | 18 |
-| Config axes | 11 |
-| Usage surface | 67 |
+| Config axes | 12 |
+| Usage surface | 69 |
 | Extension points | 6 |
-| Error codes | 71 |
+| Error codes | 73 |
 | Fleet dependencies | [`stapel-agent`](https://github.com/usestapel/stapel-agent) (optional) · [`stapel-auth`](https://github.com/usestapel/stapel-auth) (optional) · [`stapel-cdn`](https://github.com/usestapel/stapel-cdn) (optional) · [`stapel-core`](https://github.com/usestapel/stapel-core) · [`stapel-notifications`](https://github.com/usestapel/stapel-notifications) (optional) |
 
 ## Documentation

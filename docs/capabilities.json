@@ -1,6 +1,6 @@
 {
   "module": "stapel-moderation",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "provides": "The fleet's single producer of moderation verdicts: one target-generic queue over listings, reviews, chat messages and profiles, keyed by an opaque (target_type, target_key) and driven by a host-registered policy per type. One Case per target however many people complain, one status vocabulary in the whole module, an append-only Verdict and an append-only CaseEvent audit trail whose mutations are FORBIDDEN by mandate declaration. Screening is a comm-Task (deterministic rules, then schema-constrained llm.complete) with a closed hold-for-a-human default when the automation cannot answer. Resolution ACTS on the target by emitting moderation.completed, which stapel-listings and stapel-reviews already consume. Sanctions carry a kind, a scope, a reason, a clock, an appeal and an audit trail, and they bite through core's cross-service user blacklist — the hook every request path already checked and nobody had ever called. Plus DSA artefacts generated from the registries: a public policy disclosure, a statement of reasons on every takedown, an acknowledgement to every complainant, and an internal appeal heard by a different moderator.",
   "axes": [
     {
@@ -156,6 +156,20 @@
         "summary": "Off, declared and closed. The queue already partitions by an opaque tenant key, and neither listings nor reviews are tenant-keyed today, so the capability door would add a lock with nothing behind it. The capability names are published on day one so that a product's role definitions never have to be migrated when it opens.",
         "business_label": "Per-tenant moderation permissions"
       }
+    },
+    {
+      "key": "MODERATOR_SCOPES",
+      "kind": "enum",
+      "default": "",
+      "group": "moderation.tenancy",
+      "gates": {
+        "operations": [],
+        "co_gates": []
+      },
+      "curated": {
+        "summary": "Off: every moderator sees every area. Named, the product says which areas each moderator works, and the queue, case cards, decisions and appeals are held to the area the content really lives in. If that answer cannot be had, moderators get a retry error, never everything.",
+        "business_label": "Moderators limited to their own area"
+      }
     }
   ],
   "extension_points": [
@@ -199,6 +213,15 @@
       "instead_of": [
         "an email allow-list of moderators",
         "checking request.user.is_staff directly"
+      ]
+    },
+    {
+      "name": "moderator_scopes",
+      "kind": "gate_function",
+      "path": "stapel_moderation.authz.moderator_scopes",
+      "intent": "The scopes a moderator works per the host's MODERATOR_SCOPES Function (None = every scope); fails closed with ScopeAccessUnavailable.",
+      "instead_of": [
+        "filtering the queue by a scope_key the client sends"
       ]
     },
     {
@@ -522,6 +545,15 @@
       "kind": "factory",
       "path": "stapel_moderation.services.release_case",
       "intent": "Hand a claimed case back to the queue and audit the release."
+    },
+    {
+      "name": "report_scope",
+      "kind": "gate_function",
+      "path": "stapel_moderation.services.report_scope",
+      "intent": "The scope a report's case takes: the content reader's scope_key when it answers one (a different client scope raises ScopeMismatch), else the client's.",
+      "instead_of": [
+        "trusting scope_key from the report request"
+      ]
     },
     {
       "name": "rescan_case",

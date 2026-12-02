@@ -134,6 +134,7 @@
               "error.400.moderation_invalid_transition",
               "error.400.moderation_own_content",
               "error.400.moderation_reason_not_applicable",
+              "error.400.moderation_scope_mismatch",
               "error.400.moderation_unknown_reason",
               "error.400.moderation_unknown_target_type"
             ]
@@ -295,6 +296,7 @@
               "error.400.moderation_invalid_transition",
               "error.400.moderation_own_content",
               "error.400.moderation_reason_not_applicable",
+              "error.400.moderation_scope_mismatch",
               "error.400.moderation_unknown_reason",
               "error.400.moderation_unknown_target_type"
             ]
@@ -324,6 +326,7 @@
             "description": "Not Found",
             "x-stapel-errors": [
               "error.404.moderation_appeal_not_found",
+              "error.404.moderation_case_not_found",
               "error.404.moderation_target_not_found"
             ]
           },
@@ -357,7 +360,8 @@
             },
             "description": "Service Unavailable",
             "x-stapel-errors": [
-              "error.503.moderation_content_unavailable"
+              "error.503.moderation_content_unavailable",
+              "error.503.moderation_scope_unavailable"
             ]
           }
         }
@@ -409,6 +413,19 @@
               }
             },
             "description": ""
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "x-stapel-errors": [
+              "error.503.moderation_scope_unavailable"
+            ]
           }
         }
       }
@@ -474,6 +491,19 @@
               }
             },
             "description": ""
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "x-stapel-errors": [
+              "error.503.moderation_scope_unavailable"
+            ]
           }
         }
       }
@@ -573,6 +603,19 @@
             "x-stapel-errors": [
               "error.404.moderation_case_not_found"
             ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "x-stapel-errors": [
+              "error.503.moderation_scope_unavailable"
+            ]
           }
         }
       }
@@ -663,6 +706,7 @@
               "error.400.moderation_invalid_transition",
               "error.400.moderation_own_content",
               "error.400.moderation_reason_not_applicable",
+              "error.400.moderation_scope_mismatch",
               "error.400.moderation_unknown_reason",
               "error.400.moderation_unknown_target_type"
             ]
@@ -725,7 +769,8 @@
             },
             "description": "Service Unavailable",
             "x-stapel-errors": [
-              "error.503.moderation_content_unavailable"
+              "error.503.moderation_content_unavailable",
+              "error.503.moderation_scope_unavailable"
             ]
           }
         }
@@ -799,6 +844,19 @@
             "description": "Not Found",
             "x-stapel-errors": [
               "error.404.moderation_case_not_found"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "x-stapel-errors": [
+              "error.503.moderation_scope_unavailable"
             ]
           }
         }
@@ -890,6 +948,7 @@
               "error.400.moderation_invalid_transition",
               "error.400.moderation_own_content",
               "error.400.moderation_reason_not_applicable",
+              "error.400.moderation_scope_mismatch",
               "error.400.moderation_unknown_reason",
               "error.400.moderation_unknown_target_type"
             ]
@@ -952,7 +1011,8 @@
             },
             "description": "Service Unavailable",
             "x-stapel-errors": [
-              "error.503.moderation_content_unavailable"
+              "error.503.moderation_content_unavailable",
+              "error.503.moderation_scope_unavailable"
             ]
           }
         }
@@ -1013,6 +1073,7 @@
               "error.400.moderation_invalid_transition",
               "error.400.moderation_own_content",
               "error.400.moderation_reason_not_applicable",
+              "error.400.moderation_scope_mismatch",
               "error.400.moderation_unknown_reason",
               "error.400.moderation_unknown_target_type"
             ]
@@ -1075,7 +1136,8 @@
             },
             "description": "Service Unavailable",
             "x-stapel-errors": [
-              "error.503.moderation_content_unavailable"
+              "error.503.moderation_content_unavailable",
+              "error.503.moderation_scope_unavailable"
             ]
           }
         }
@@ -1176,6 +1238,7 @@
               "error.400.moderation_invalid_transition",
               "error.400.moderation_own_content",
               "error.400.moderation_reason_not_applicable",
+              "error.400.moderation_scope_mismatch",
               "error.400.moderation_unknown_reason",
               "error.400.moderation_unknown_target_type"
             ]
@@ -1238,7 +1301,8 @@
             },
             "description": "Service Unavailable",
             "x-stapel-errors": [
-              "error.503.moderation_content_unavailable"
+              "error.503.moderation_content_unavailable",
+              "error.503.moderation_scope_unavailable"
             ]
           }
         }
@@ -1397,6 +1461,7 @@
               "error.400.moderation_invalid_transition",
               "error.400.moderation_own_content",
               "error.400.moderation_reason_not_applicable",
+              "error.400.moderation_scope_mismatch",
               "error.400.moderation_unknown_reason",
               "error.400.moderation_unknown_target_type"
             ]
@@ -1598,6 +1663,7 @@
               "error.400.moderation_invalid_transition",
               "error.400.moderation_own_content",
               "error.400.moderation_reason_not_applicable",
+              "error.400.moderation_scope_mismatch",
               "error.400.moderation_unknown_reason",
               "error.400.moderation_unknown_target_type"
             ]
@@ -1661,7 +1727,8 @@
             },
             "description": "Service Unavailable",
             "x-stapel-errors": [
-              "error.503.moderation_content_unavailable"
+              "error.503.moderation_content_unavailable",
+              "error.503.moderation_scope_unavailable"
             ]
           }
         }
@@ -1760,6 +1827,7 @@
               "error.400.moderation_invalid_transition",
               "error.400.moderation_own_content",
               "error.400.moderation_reason_not_applicable",
+              "error.400.moderation_scope_mismatch",
               "error.400.moderation_unknown_reason",
               "error.400.moderation_unknown_target_type"
             ]
@@ -1853,6 +1921,19 @@
               }
             },
             "description": ""
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StapelError"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "x-stapel-errors": [
+              "error.503.moderation_scope_unavailable"
+            ]
           }
         }
       }

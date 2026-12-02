@@ -45,7 +45,7 @@ ARTIFACTS = TRIAD + ("schema.v2.json", "capabilities.json", "llms.txt")
 
 #: Must equal the --budget in the Makefile; test_llms_txt_budget_matches_the_makefile
 #: is what keeps the two from drifting apart.
-LLMS_TXT_BUDGET = 7500
+LLMS_TXT_BUDGET = 7800
 
 
 def _emit(out_dir: Path) -> None:
@@ -188,7 +188,7 @@ def _capabilities() -> dict:
 
 
 def test_capabilities_axes_are_the_settings_that_change_the_deal():
-    """Eleven axes, and every one of them changes what the platform DOES to
+    """Twelve axes, and every one of them changes what the platform DOES to
     people. Timeouts, page sizes, media caps, throttles and lease seconds are
     deliberately absent: they bound cost and abuse, they do not change the
     deal with anybody."""
@@ -205,6 +205,7 @@ def test_capabilities_axes_are_the_settings_that_change_the_deal():
         "RETENTION_DAYS",
         "SANCTION_RETENTION_DAYS",
         "WORKSPACE_SCOPED",
+        "MODERATOR_SCOPES",
     }
     for axis in axes.values():
         # Behavioral, not gating — they change behavior, not which ops exist.

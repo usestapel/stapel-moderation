@@ -8,6 +8,7 @@
   "error.400.moderation_invalid_transition": "El caso no puede pasar a ese estado",
   "error.400.moderation_own_content": "No puedes denunciar tu propio contenido",
   "error.400.moderation_reason_not_applicable": "Ese motivo no se aplica a este tipo de contenido",
+  "error.400.moderation_scope_mismatch": "El contenido reportado no pertenece a ese ámbito",
   "error.400.moderation_unknown_reason": "Motivo de denuncia desconocido",
   "error.400.moderation_unknown_target_type": "Este tipo de contenido no se modera aquí",
   "error.403.moderation_cannot_report": "No puedes denunciar este contenido",
@@ -26,5 +27,6 @@
   "error.409.moderation_case_resolved": "Este caso ya ha sido resuelto",
   "error.409.moderation_not_claimant": "Este caso está asignado a otro moderador",
   "error.409.moderation_sanction_not_active": "Esta sanción ya no está activa",
-  "error.503.moderation_content_unavailable": "Ahora mismo no se puede leer el contenido"
+  "error.503.moderation_content_unavailable": "Ahora mismo no se puede leer el contenido",
+  "error.503.moderation_scope_unavailable": "Ahora mismo no se pueden comprobar tus ámbitos de moderación"
 }

@@ -104,6 +104,10 @@
     "WORKSPACE_SCOPED": {
       "business_label": "Per-tenant moderation permissions",
       "summary": "Off, declared and closed. The queue already partitions by an opaque tenant key, and neither listings nor reviews are tenant-keyed today, so the capability door would add a lock with nothing behind it. The capability names are published on day one so that a product's role definitions never have to be migrated when it opens."
+    },
+    "MODERATOR_SCOPES": {
+      "business_label": "Moderators limited to their own area",
+      "summary": "Off: every moderator sees every area. Named, the product says which areas each moderator works, and the queue, case cards, decisions and appeals are held to the area the content really lives in. If that answer cannot be had, moderators get a retry error, never everything."
     }
   },
   "surface_roots": [
@@ -377,6 +381,20 @@
     "check_can_view_content": {
       "kind": "gate_function",
       "intent": "Ask the type's can_view_content callback about a moderator's read. Fail-OPEN by design — the caller already cleared the staff mandate, and blanking the card hides content from the person paid to look at it."
+    },
+    "report_scope": {
+      "kind": "gate_function",
+      "intent": "The scope a report's case takes: the content reader's scope_key when it answers one (a different client scope raises ScopeMismatch), else the client's.",
+      "instead_of": [
+        "trusting scope_key from the report request"
+      ]
+    },
+    "moderator_scopes": {
+      "kind": "gate_function",
+      "intent": "The scopes a moderator works per the host's MODERATOR_SCOPES Function (None = every scope); fails closed with ScopeAccessUnavailable.",
+      "instead_of": [
+        "filtering the queue by a scope_key the client sends"
+      ]
     },
     "authorize": {
       "kind": "gate_function",

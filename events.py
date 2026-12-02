@@ -15,6 +15,11 @@ consumer that needs the case reads it over REST under a staff mandate.
 ``stapel-reviews`` already consume, and the emitter does not get to rename the
 contract it inherited.
 
+The verdict facts (``moderation.completed``, ``moderation.report.reviewed``,
+``moderation.appeal.resolved``) carry the case's ``scope_key`` — the scope the
+target's own reader named at intake — so a consumer can refuse a verdict that
+names a scope other than its content's.
+
 Partition key is ``f"{target_type}:{target_key}"`` (the reviews shape), except
 for sanctions and appeals, which key on the subject: everything about one user
 must stay in order relative to everything else about that user.
@@ -105,6 +110,7 @@ def emit_moderation_completed(case, verdict, *, topic: str = MODERATION_COMPLETE
             "case_id": str(case.id),
             "target_type": case.target_type,
             "target_key": case.target_key,
+            "scope_key": case.scope_key or "",
             "decision": verdict.decision,
             "reason_code": verdict.reason_code or "",
             "note": note,
@@ -137,6 +143,7 @@ def emit_report_reviewed(report_id: str, case, decision: str, *, emit_event=None
         {
             "report_id": str(report_id),
             "case_id": str(case.id),
+            "scope_key": case.scope_key or "",
             "decision": decision,
         },
         key=target_key_of(case),
@@ -213,6 +220,7 @@ def emit_appeal_resolved(appeal, *, emit_event=None) -> None:
         {
             "appeal_id": str(appeal.id),
             "case_id": str(appeal.case_id),
+            "scope_key": appeal.case.scope_key or "",
             "outcome": appeal.state,
         },
         key=str(appeal.case_id),

@@ -30,6 +30,7 @@ def main(argv=None):
         "RETENTION_DAYS",
         "SANCTION_RETENTION_DAYS",
         "WORKSPACE_SCOPED",
+        "MODERATOR_SCOPES",
     }
     return run_capabilities_cli(
         argv,
@@ -51,6 +52,7 @@ def main(argv=None):
                 "RETENTION_DAYS": "moderation.retention",
                 "SANCTION_RETENTION_DAYS": "moderation.retention",
                 "WORKSPACE_SCOPED": "moderation.tenancy",
+                "MODERATOR_SCOPES": "moderation.tenancy",
             }
         ),
         prog="stapel-moderation-capabilities",

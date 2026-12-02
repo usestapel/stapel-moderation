@@ -247,6 +247,13 @@ DEFAULTS = {
     # capability names are declared on day one (authz.CAPABILITIES) so a
     # host's role overlay never has to migrate when this flips.
     "WORKSPACE_SCOPED": False,
+
+    # ── Per-scope moderators ─────────────────────────────────────────
+    # "" (default): a mandate holder moderates every scope. A comm Function
+    # name: {user_id, action} -> {"all": true} | {"scopes": [scope_key, ...]},
+    # and every moderator read and act is held to Case.scope_key (the
+    # content's scope, never the client's). Fails closed (503).
+    "MODERATOR_SCOPES": "",
 }
 
 moderation_settings = AppSettings(

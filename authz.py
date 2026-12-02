@@ -128,14 +128,58 @@ class Principal:
         )
 
 
-def authorize(*, principal: Principal, action: str, case=None) -> str:
-    """Decide *action* for *principal*. Returns ``allow`` | ``deny``.
+class ScopeAccessUnavailable(Exception):
+    """The host's ``MODERATOR_SCOPES`` Function rendered no answer."""
 
-    ``unavailable`` is in the vocabulary because the workspace branch will
-    need it (a capability service that renders no verdict must answer 503, not
-    403 — "a routing 404 is not a verdict"). The mandate branch never returns
-    it: the roles are already on the request as a JWT claim, so there is no
-    remote party that can be down.
+
+def moderator_scopes(principal: Principal, action: str) -> Optional[frozenset]:
+    """The scopes *principal* moderates for *action*; ``None`` means every scope.
+
+    Off by default (``STAPEL_MODERATION["MODERATOR_SCOPES"] = ""``): a mandate
+    holder moderates every scope, as before. When a host names a comm
+    Function there, it is asked ``{"user_id", "action"}`` and answers
+    ``{"all": true}`` or ``{"scopes": [scope_key, ...]}``; anything else is an
+    empty grant. A case with an empty ``scope_key`` is reachable only by an
+    all-scope moderator unless the host lists ``""``.
+
+    Fails CLOSED: a Function that cannot answer raises
+    :class:`ScopeAccessUnavailable` (503), never "every scope".
+    """
+    from .conf import moderation_settings
+
+    name = str(moderation_settings.MODERATOR_SCOPES or "")
+    if not name:
+        return None
+    if principal.user_id is None:
+        return frozenset()
+
+    from stapel_core.comm import CommError, call
+
+    try:
+        answer = call(name, {"user_id": str(principal.user_id), "action": action}) or {}
+    except (CommError, LookupError) as exc:
+        logger.error("moderation: %s could not answer for %s", name, action)
+        raise ScopeAccessUnavailable(name) from exc
+    if not isinstance(answer, dict):
+        return frozenset()
+    if answer.get("all") is True:
+        return None
+    return frozenset(str(s) for s in (answer.get("scopes") or ()) if s is not None)
+
+
+def _scope_allows(scopes: Optional[frozenset], scope_key) -> bool:
+    """Does a grant from :func:`moderator_scopes` cover ``scope_key``?"""
+    return scopes is None or str(scope_key or "") in scopes
+
+
+def authorize(*, principal: Principal, action: str, case=None) -> str:
+    """Decide *action* for *principal*. Returns ``allow`` | ``deny`` | ``unavailable``.
+
+    Given a ``case``, the decision is also held to the case's stored
+    ``scope_key`` through :func:`moderator_scopes` — never to a scope the
+    client names. ``unavailable`` means the host's scope Function could not
+    answer (503, not 403). The mandate branch itself never returns it: the
+    roles are already on the request as a JWT claim.
     """
     if action not in ACTION_MANDATES:
         raise ValueError(f"unknown moderation action: {action!r}")
@@ -159,9 +203,15 @@ def authorize(*, principal: Principal, action: str, case=None) -> str:
     user = principal.user
     if user is None:
         return DENY
-    if user.has_perm(f"moderation.{verb}_{model_name}"):
+    if not user.has_perm(f"moderation.{verb}_{model_name}"):
+        return DENY
+    if case is None:
         return ALLOW
-    return DENY
+    try:
+        scopes = moderator_scopes(principal, action)
+    except ScopeAccessUnavailable:
+        return UNAVAILABLE
+    return ALLOW if _scope_allows(scopes, case.scope_key) else DENY
 
 
 class HasModerationMandate:
@@ -249,5 +299,7 @@ __all__ = [
     "HasModerationMandate",
     "NotSanctioned",
     "Principal",
+    "ScopeAccessUnavailable",
     "authorize",
+    "moderator_scopes",
 ]

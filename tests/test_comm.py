@@ -102,6 +102,7 @@ def test_a_verdict_fact_carries_identifiers_and_nothing_else(
         "case_id",
         "target_type",
         "target_key",
+        "scope_key",
         "decision",
         "reason_code",
         "note",

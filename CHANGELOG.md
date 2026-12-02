@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.9.2] — 2026-12-02
+
+Patch. No migration. Requires stapel-core 0.99.2. Every change is additive
+or closes a hole; the default configuration behaves as 0.9.1 except that a
+report can no longer pick another scope's queue.
+
+### Fixed — a report's scope comes from the content, not from the client
+
+`Case.scope_key` was whatever the reporting client sent, so a reporter could
+file a complaint about one scope's content into another scope's queue. When
+the target's `content_function` answers a `scope_key`, the case now takes
+THAT scope; a report naming a different one is refused 400
+`error.400.moderation_scope_mismatch` (`services.ScopeMismatch`). A report
+naming no scope or the right one is unchanged. A reader that answers no
+`scope_key` keeps the client's value (contract: a scoped target SHOULD return
+it). Existing cases are not rewritten — see MODULE.md.
+
+### Added — verdict facts carry the scope
+
+`moderation.completed`, `moderation.report.reviewed` and
+`moderation.appeal.resolved` carry `scope_key` (additive; every schema stays
+`additionalProperties: true`), so a consumer can refuse a verdict that names
+a scope other than its content's.
+
+### Added — per-scope moderators (`MODERATOR_SCOPES`, off by default)
+
+A host comm Function `{user_id, action} -> {"all": true} | {"scopes": [...]}`.
+When set, the queue, stats and appeal queue list only granted scopes, and the
+case card, audit trail, claim, release, verdict, rescan, appeal resolution and
+a sanction tied to a case are held to the case's stored scope (404 outside
+the grant; 503 `error.503.moderation_scope_unavailable` when the Function
+cannot answer). `W011` warns when evidence-based types — whose scope is the
+reporter's word — run beside it.
+
 ## [0.9.1] — 2026-11-20
 
 Patch. No migration, no consumer edit. Requires stapel-core 0.99.2.

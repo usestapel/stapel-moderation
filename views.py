@@ -31,7 +31,15 @@ from stapel_core.django.api.permissions import (
 from stapel_core.django.api.views import SerializerSeamMixin
 
 from . import presenters, services
-from .authz import HasModerationMandate
+from .authz import (
+    ALLOW,
+    UNAVAILABLE,
+    HasModerationMandate,
+    Principal,
+    ScopeAccessUnavailable,
+    authorize,
+    moderator_scopes,
+)
 from .conf import moderation_settings
 from .errors import (
     ERR_400_CONTACT_REQUIRED,
@@ -43,6 +51,7 @@ from .errors import (
     ERR_400_INVALID_TRANSITION,
     ERR_400_OWN_CONTENT,
     ERR_400_REASON_NOT_APPLICABLE,
+    ERR_400_SCOPE_MISMATCH,
     ERR_400_UNKNOWN_REASON,
     ERR_400_UNKNOWN_TARGET_TYPE,
     ERR_403_CANNOT_REPORT,
@@ -61,6 +70,7 @@ from .errors import (
     ERR_409_NOT_CLAIMANT,
     ERR_409_SANCTION_NOT_ACTIVE,
     ERR_503_CONTENT_UNAVAILABLE,
+    ERR_503_SCOPE_UNAVAILABLE,
 )
 from .models import Appeal, Case, Sanction
 from .registry import UnknownReason, UnknownTargetType
@@ -188,6 +198,8 @@ def _maps_errors(handler):
             return StapelErrorResponse(409, ERR_409_SANCTION_NOT_ACTIVE)
         except services.SameActor:
             return StapelErrorResponse(403, ERR_403_SAME_ACTOR)
+        except services.ScopeMismatch:
+            return StapelErrorResponse(400, ERR_400_SCOPE_MISMATCH)
         except services.ReasonNotApplicable:
             return StapelErrorResponse(400, ERR_400_REASON_NOT_APPLICABLE)
         except services.NotClaimant:
@@ -214,6 +226,33 @@ def _maps_errors(handler):
             raise
 
     return wrapper
+
+
+def _case_refusal(request, action, case):
+    """Refuse ``action`` on ``case`` unless the asker may act in its scope.
+
+    The scope asked about is the case's stored ``scope_key`` — never one the
+    request names. A case outside the asker's scopes is 404, the same answer
+    as no case at all: a moderator of one scope learns nothing about
+    another's queue. ``None`` means go ahead.
+    """
+    if case is None:
+        return StapelErrorResponse(404, ERR_404_CASE_NOT_FOUND)
+    answer = authorize(principal=Principal.from_request(request), action=action, case=case)
+    if answer == UNAVAILABLE:
+        return StapelErrorResponse(503, ERR_503_SCOPE_UNAVAILABLE)
+    if answer != ALLOW:
+        return StapelErrorResponse(404, ERR_404_CASE_NOT_FOUND)
+    return None
+
+
+def _scopes(request, action):
+    """``(grant, refusal)`` for a list read: the asker's scopes
+    (``None`` = every scope), or a 503 when the host cannot say."""
+    try:
+        return moderator_scopes(Principal.from_request(request), action), None
+    except ScopeAccessUnavailable:
+        return None, StapelErrorResponse(503, ERR_503_SCOPE_UNAVAILABLE)
 
 
 def _page_cursor(rows):
@@ -408,7 +447,11 @@ class CaseListView(SerializerSeamMixin, APIView):
         query = CaseQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         data = query.validated_data
+        scopes, refusal = _scopes(request, self.mandate_action)
+        if refusal is not None:
+            return refusal
         rows = services.list_cases(
+            scopes=scopes,
             state=data.get("state") or "",
             target_type=data.get("target_type") or "",
             reason_code=data.get("reason_code") or "",
@@ -446,8 +489,9 @@ class CaseDetailView(SerializerSeamMixin, APIView):
             .prefetch_related("reports", "verdicts", "sanctions", "appeals")
             .first()
         )
-        if case is None:
-            return StapelErrorResponse(404, ERR_404_CASE_NOT_FOUND)
+        refusal = _case_refusal(request, self.mandate_action, case)
+        if refusal is not None:
+            return refusal
 
         # The content read can fail, and a failed read is a RENDERED state,
         # not a failed request: the console shows the `failed` branch with the
@@ -502,8 +546,9 @@ class CaseClaimView(SerializerSeamMixin, APIView):
     @_maps_errors
     def post(self, request, case_id):
         case = Case.objects.filter(pk=case_id).first()
-        if case is None:
-            return StapelErrorResponse(404, ERR_404_CASE_NOT_FOUND)
+        refusal = _case_refusal(request, self.mandate_action, case)
+        if refusal is not None:
+            return refusal
         case = services.claim_case(case, actor_id=request.user.pk)
         return StapelResponse(
             self.get_response_serializer_class()(presenters.present_case(case)).data
@@ -523,8 +568,9 @@ class CaseReleaseView(SerializerSeamMixin, APIView):
     @_maps_errors
     def post(self, request, case_id):
         case = Case.objects.filter(pk=case_id).first()
-        if case is None:
-            return StapelErrorResponse(404, ERR_404_CASE_NOT_FOUND)
+        refusal = _case_refusal(request, self.mandate_action, case)
+        if refusal is not None:
+            return refusal
         case = services.release_case(case, actor_id=request.user.pk)
         return StapelResponse(
             self.get_response_serializer_class()(presenters.present_case(case)).data
@@ -554,8 +600,9 @@ class CaseVerdictView(SerializerSeamMixin, APIView):
         data = payload.validated_data
 
         case = Case.objects.filter(pk=case_id).first()
-        if case is None:
-            return StapelErrorResponse(404, ERR_404_CASE_NOT_FOUND)
+        refusal = _case_refusal(request, self.mandate_action, case)
+        if refusal is not None:
+            return refusal
 
         verdict = services.resolve_case(
             case,
@@ -592,8 +639,9 @@ class CaseRescanView(SerializerSeamMixin, APIView):
     @_maps_errors
     def post(self, request, case_id):
         case = Case.objects.filter(pk=case_id).first()
-        if case is None:
-            return StapelErrorResponse(404, ERR_404_CASE_NOT_FOUND)
+        refusal = _case_refusal(request, self.mandate_action, case)
+        if refusal is not None:
+            return refusal
         task_id = services.rescan_case(case, actor_id=request.user.pk)
         case.refresh_from_db()
         return StapelResponse(
@@ -616,8 +664,9 @@ class CaseEventsView(SerializerSeamMixin, APIView):
     @extend_schema(responses={200: CaseEventSerializer(many=True)})
     def get(self, request, case_id):
         case = Case.objects.filter(pk=case_id).first()
-        if case is None:
-            return StapelErrorResponse(404, ERR_404_CASE_NOT_FOUND)
+        refusal = _case_refusal(request, self.mandate_action, case)
+        if refusal is not None:
+            return refusal
         rows = case.events.order_by("created_at")
         return StapelResponse(
             self.get_response_serializer_class()(
@@ -637,9 +686,12 @@ class StatsView(SerializerSeamMixin, APIView):
 
     @extend_schema(responses={200: StatsResponseSerializer})
     def get(self, request):
+        scopes, refusal = _scopes(request, self.mandate_action)
+        if refusal is not None:
+            return refusal
         return StapelResponse(
             self.get_response_serializer_class()(
-                presenters.present_stats(services.queue_stats())
+                presenters.present_stats(services.queue_stats(scopes=scopes))
             ).data
         )
 
@@ -674,8 +726,6 @@ class SanctionListCreateView(SerializerSeamMixin, APIView):
     @extend_schema(request=SanctionCreateSerializer, responses={201: SanctionSerializer})
     @_maps_errors
     def post(self, request):
-        from .authz import ALLOW, Principal, authorize
-
         # Issuing is a different clearance from listing (add=HIGH vs
         # view=MID), so the second question is asked here rather than by
         # widening the view's permission class to the stricter of the two.
@@ -689,8 +739,9 @@ class SanctionListCreateView(SerializerSeamMixin, APIView):
         case = None
         if data.get("case_id"):
             case = Case.objects.filter(pk=data["case_id"]).first()
-            if case is None:
-                return StapelErrorResponse(404, ERR_404_CASE_NOT_FOUND)
+            refusal = _case_refusal(request, "sanction.issue", case)
+            if refusal is not None:
+                return refusal
 
         sanction = services.issue_standalone_sanction(
             subject_user_id=data["subject_user_id"],
@@ -756,7 +807,11 @@ class AppealQueueView(SerializerSeamMixin, APIView):
         query = AppealQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         data = query.validated_data
+        scopes, refusal = _scopes(request, self.mandate_action)
+        if refusal is not None:
+            return refusal
         rows = services.list_appeals(
+            scopes=scopes,
             state=data.get("state") or "",
             before=data.get("before"),
             limit=data.get("limit"),
@@ -788,6 +843,14 @@ class AppealResolveView(SerializerSeamMixin, APIView):
         appeal = Appeal.objects.select_related("case", "sanction").filter(pk=appeal_id).first()
         if appeal is None:
             return StapelErrorResponse(404, ERR_404_APPEAL_NOT_FOUND)
+        refusal = _case_refusal(request, self.mandate_action, appeal.case)
+        if refusal is not None:
+            return StapelErrorResponse(
+                refusal.status_code,
+                ERR_404_APPEAL_NOT_FOUND
+                if refusal.status_code == 404
+                else ERR_503_SCOPE_UNAVAILABLE,
+            )
         appeal = services.resolve_appeal(
             appeal,
             outcome=data["outcome"],

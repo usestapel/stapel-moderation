@@ -13,6 +13,7 @@ ERR_400_UNKNOWN_REASON = "error.400.moderation_unknown_reason"
 ERR_400_REASON_NOT_APPLICABLE = "error.400.moderation_reason_not_applicable"
 ERR_400_DESCRIPTION_REQUIRED = "error.400.moderation_description_required"
 ERR_400_EVIDENCE_INVALID = "error.400.moderation_evidence_invalid"
+ERR_400_SCOPE_MISMATCH = "error.400.moderation_scope_mismatch"
 
 # ── Intake ───────────────────────────────────────────────────────────
 ERR_400_OWN_CONTENT = "error.400.moderation_own_content"
@@ -30,6 +31,7 @@ ERR_409_CASE_CLAIMED = "error.409.moderation_case_claimed"
 ERR_409_CASE_RESOLVED = "error.409.moderation_case_resolved"
 ERR_409_NOT_CLAIMANT = "error.409.moderation_not_claimant"
 ERR_503_CONTENT_UNAVAILABLE = "error.503.moderation_content_unavailable"
+ERR_503_SCOPE_UNAVAILABLE = "error.503.moderation_scope_unavailable"
 
 # ── Sanctions ────────────────────────────────────────────────────────
 ERR_400_INVALID_SANCTION_KIND = "error.400.moderation_invalid_sanction_kind"
@@ -51,6 +53,7 @@ STAPEL_MODERATION_ERRORS = {
     ERR_400_REASON_NOT_APPLICABLE: "That reason does not apply to this kind of target",
     ERR_400_DESCRIPTION_REQUIRED: "This reason requires an explanation",
     ERR_400_EVIDENCE_INVALID: "This report's attached evidence is not accepted here",
+    ERR_400_SCOPE_MISMATCH: "The reported content does not belong to that scope",
     ERR_400_OWN_CONTENT: "You cannot report your own content",
     ERR_400_CONTACT_REQUIRED: "An anonymous report must carry a contact address",
     ERR_403_CANNOT_REPORT: "You may not report this target",
@@ -64,6 +67,7 @@ STAPEL_MODERATION_ERRORS = {
     ERR_409_CASE_RESOLVED: "This case has already been resolved",
     ERR_409_NOT_CLAIMANT: "This case is claimed by another moderator",
     ERR_503_CONTENT_UNAVAILABLE: "The target's content cannot be read right now",
+    ERR_503_SCOPE_UNAVAILABLE: "Your moderation scopes cannot be checked right now",
     ERR_400_INVALID_SANCTION_KIND: "Unknown sanction kind",
     ERR_404_SANCTION_NOT_FOUND: "Sanction not found",
     ERR_409_SANCTION_NOT_ACTIVE: "This sanction is no longer active",
@@ -83,6 +87,7 @@ STAPEL_MODERATION_REMEDIATION = {
     ERR_400_REASON_NOT_APPLICABLE: "fix_input",
     ERR_400_DESCRIPTION_REQUIRED: "fix_input",
     ERR_400_EVIDENCE_INVALID: "fix_input",
+    ERR_400_SCOPE_MISMATCH: "fix_input",
     ERR_400_OWN_CONTENT: "verify",
     ERR_400_CONTACT_REQUIRED: "fix_input",
     ERR_403_CANNOT_REPORT: "contact_support",
@@ -96,6 +101,7 @@ STAPEL_MODERATION_REMEDIATION = {
     ERR_409_CASE_RESOLVED: "verify",
     ERR_409_NOT_CLAIMANT: "verify",
     ERR_503_CONTENT_UNAVAILABLE: "wait_and_retry",
+    ERR_503_SCOPE_UNAVAILABLE: "wait_and_retry",
     ERR_400_INVALID_SANCTION_KIND: "fix_input",
     ERR_404_SANCTION_NOT_FOUND: "verify",
     ERR_409_SANCTION_NOT_ACTIVE: "verify",

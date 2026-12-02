@@ -226,6 +226,14 @@
     "owner": "stapel_moderation"
   },
   {
+    "code": "error.400.moderation_scope_mismatch",
+    "status": 400,
+    "params": [],
+    "remediation": "fix_input",
+    "en": "The reported content does not belong to that scope",
+    "owner": "stapel_moderation"
+  },
+  {
     "code": "error.400.moderation_unknown_reason",
     "status": 400,
     "params": [],
@@ -607,6 +615,14 @@
     "params": [],
     "remediation": "wait_and_retry",
     "en": "The target's content cannot be read right now",
+    "owner": "stapel_moderation"
+  },
+  {
+    "code": "error.503.moderation_scope_unavailable",
+    "status": 503,
+    "params": [],
+    "remediation": "wait_and_retry",
+    "en": "Your moderation scopes cannot be checked right now",
     "owner": "stapel_moderation"
   }
 ]

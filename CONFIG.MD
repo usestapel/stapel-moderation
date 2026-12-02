@@ -141,3 +141,4 @@ claim that every key is settable from a shell:
 | Key | Source | Purpose | Required | Default |
 |-----|--------|---------|----------|---------|
 | WORKSPACE_SCOPED | env | Declared and closed. The capability names ship on day one so role overlays never migrate; the branch is not built, so turning this on denies loudly rather than granting silently. | no | `False` |
+| MODERATOR_SCOPES | env | Comm Function name, `{user_id, action}` -> `{"all": true}` or `{"scopes": [...]}`. Set, every moderator read and act (queue, stats, case card, claim, release, verdict, rescan, audit, appeals, a sanction tied to a case) is held to the case's stored `scope_key`; a case outside the grant is 404, an unanswerable Function 503 (`moderation_scope_unavailable`), never everything. Empty: a mandate holder moderates every scope. `W011` names evidence types whose scope is the reporter's word. | no | `""` |
