@@ -1,8 +1,10 @@
 # Changelog
 
-## [0.9.2] — 2026-12-02
+## [0.9.3] — 2026-12-02
 
-Patch. No migration. Requires stapel-core 0.99.2. Every change is additive
+Patch. No migration. Requires stapel-core 0.100.0 (contract artifacts
+regenerated under it; floor raised). The scope changes below were never
+published as 0.9.2 and ship in this release. Every change is additive
 or closes a hole; the default configuration behaves as 0.9.1 except that a
 case's scope now comes from the target's reader when it answers one: a report
 naming another scope is refused, a report naming none takes the content's,
