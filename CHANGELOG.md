@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.1] — 2026-12-16
+
+Fix: `Report.cdn_claim` named a proof test that does not exist (CDN004 from
+`stapel-cdn-lint`, stapel-tools 0.92.0); it now points at
+`test_report_evidence_media_survives_sweep_while_the_case_is_open`. CI floor for
+`stapel-tools` is `>=0.92.0`. No behaviour change, no migration.
+
 ## [0.10.0] — 2026-12-16
 
 Evidence media is claimed. **Breaking for deployments** (floors, backfill); the
