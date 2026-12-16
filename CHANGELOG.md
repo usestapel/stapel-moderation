@@ -1,5 +1,45 @@
 # Changelog
 
+## [Unreleased]
+
+Evidence media is claimed. **Breaking for deployments** (floors, backfill); the
+API is unchanged. No migration, no DDL.
+
+- **Fix: reported and judged media was destroyed 48 h after upload, with the
+  case still open.** `Report.evidence["media"]` (the reporter's snapshot of
+  content nobody serves) and `Verdict.evidence["media_refs"]` (the media a
+  verdict judged) never registered a claim with the CDN, so its collector reaped
+  them once the source let go. `Report.cdn_claim` and `Verdict.cdn_claim`
+  (stapel-core 0.105, `extra_refs` over the JSON evidence, `watch=("evidence",)`)
+  now claim them by construction under the frozen keys
+  `moderation/report/<id>` and `moderation/verdict/<id>`. There is no soft
+  delete, so a stored row is live: the media is held while the case is open and
+  for `RETENTION_DAYS`; `purge_expired_cases` deletes the case, the cascade
+  releases the claims and the media becomes collectable. GDPR reporter erasure
+  keeps the report (the platform's compliance record), so it keeps the claim.
+  A duplicate report dropped by the user merge releases its media.
+  `CaseEvent.payload` is exempt (`CDN_EXEMPT_FIELDS`): audit facts derived from
+  the two holders. The evidence columns stay `JSONField`; only the shape
+  `<type>/<64hex>` under those two keys is claimed.
+- **No migration**: no column changed (`makemigrations --check` is clean;
+  nothing to `sqlmigrate`).
+- **Floors**: `stapel-core>=0.105.0,<1.0`; new `test` extra
+  `stapel-cdn>=0.33.0,<1.0`; `cdn_claim_proof = "require"` in the pytest config.
+  CI installs `stapel-cdn` with the other test dependencies.
+- **Tests**: `tests/test_cdn_claims.py` (9) proves survival at TTL + 1 h for a
+  report's media and a verdict's media, shared media held until the last holder
+  goes, release by the retention purge and by the merge-dedupe, survival over
+  reporter erasure, pins both keys and refuses a bare `QuerySet.update` of
+  `evidence`; 8 of the 9 are red against 0.9.3. The harness registers the real
+  `cdn.describe` and the suite's test double takes it over per test.
+- **Upgrade (hosts running the CDN)**: pause the CDN sweep (`sweep_unclaimed`
+  task / beat entry), deploy and migrate, run
+  `manage.py cdn_claims_sync --json` twice (the second must show `added: 0`),
+  verify `manage.py cdn_sweep_unclaimed --dry-run --as-of +49h --json` lists
+  none of the evidence refs, restore the sweep. Evidence whose source already
+  released it before this upgrade is gone: it shows in the first run as an
+  unresolved ref.
+
 ## [0.9.3] — 2026-12-02
 
 Patch. No migration. Requires stapel-core 0.100.0 (contract artifacts

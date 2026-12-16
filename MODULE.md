@@ -286,6 +286,31 @@ of the photos and answering about all of them.
 `request_notification`, `blacklist_user`/`unblacklist_user`. There is not one
 `import stapel_listings` in the package, and a test asserts it.
 
+## Media claims (since 0.10.0)
+
+Evidence carries CDN refs: `Report.evidence["media"]` (a reporter's snapshot of
+content nobody serves) and `Verdict.evidence["media_refs"]` (what a verdict
+judged). Both models declare a `cdn_claim` (stapel-core) with `extra_refs` over
+those keys, so each row claims its refs by construction under the frozen keys
+`moderation/report/<id>` and `moderation/verdict/<id>` (a test pins them).
+There is no soft delete: a stored row is live, so the evidence is held while the
+case is open and for `RETENTION_DAYS`; the retention purge deletes the case,
+the cascade releases it. `CaseEvent.payload` is exempt (derived).
+Never write `evidence` with `QuerySet.update()` / `bulk_update()` (core raises
+`UntrackedCdnRefWrite`); use `stapel_core.django.cdn.claims.update`.
+
+### Upgrading to 0.10.0
+
+No migration. On a host that runs the CDN:
+
+1. Pause the CDN sweep (`sweep_unclaimed` task / beat entry).
+2. Deploy 0.10.0 (`stapel-core>=0.105.0`) and migrate (nothing to apply).
+3. `python manage.py cdn_claims_sync --json`, twice; the second run must show
+   `added: 0`.
+4. `python manage.py cdn_sweep_unclaimed --dry-run --as-of +49h --json` must
+   not list any evidence ref.
+5. Restore the sweep.
+
 ## Operational warnings
 
 - **Schedule the beat jobs.** Without `rearm_active_sanctions`, every
@@ -351,6 +376,9 @@ of the photos and answering about all of them.
   built, so flipping the switch denies loudly rather than granting silently.
 
 ## What not to do
+
+- **Never write `Report.evidence` / `Verdict.evidence` with `QuerySet.update()`
+  or `bulk_update()`**; the claim sees only `save()`, delete and `bulk_create`.
 
 - Do not write `Case`, `Verdict`, `CaseEvent` or `Sanction` rows directly —
   every mutation goes through `services.py`, which is where the transaction,

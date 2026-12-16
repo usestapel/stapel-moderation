@@ -41,7 +41,7 @@ dependencies = [
     # passes, with the taskstore sweep re-announcing it when due. The test
     # harness documents the opt-out (`STAPEL_COMM["TASK_RETRY_BACKOFF_BASE"]
     # = 0`, single-process runners only — see CHANGELOG 0.7.0).
-    "stapel-core>=0.100.0,<1.0",
+    "stapel-core>=0.105.0,<1.0",
 ]
 
 [project.urls]
@@ -53,6 +53,10 @@ Issues = "https://github.com/usestapel/stapel-moderation/issues"
 
 [project.optional-dependencies]
 all = []
+test = [
+    # the media-claim proofs run the real CDN sweep (stapel_cdn.testing.sweep_survival)
+    "stapel-cdn>=0.33.0,<1.0",
+]
 
 [tool.setuptools]
 package-dir = {"stapel_moderation" = "."}
@@ -99,6 +103,10 @@ ignore = ["E501"]
 
 [tool.pytest.ini_options]
 django_find_project = false
+# Every claim model of this package must be proven by a sweep-survival test
+# (tests/test_cdn_claims.py); the session fails naming the unproven ones. The
+# plugin judges whole runs only.
+cdn_claim_proof = "require"
 addopts = "--tb=short -q --import-mode=importlib"
 
 [tool.coverage.run]

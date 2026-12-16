@@ -27,6 +27,7 @@ def settings_kwargs(
     *,
     root_urlconf: str = "stapel_moderation.tests.urls",
     contract: bool = False,
+    with_cdn: bool = False,
 ) -> dict:
     """The ``settings.configure(**kwargs)`` for a single-module moderation instance."""
     if contract:
@@ -144,6 +145,16 @@ def settings_kwargs(
     )
     if rest_framework is not None:
         kwargs["REST_FRAMEWORK"] = rest_framework
+    if with_cdn:
+        # The suite proves its media claims against the real CDN
+        # (stapel_cdn.testing); the contract emission stays {moderation + core}.
+        import tempfile
+
+        kwargs["INSTALLED_APPS"] = [*kwargs["INSTALLED_APPS"], "stapel_cdn"]
+        # REQUIRE_DECODER off: the proofs need the claim path, not libvips on the runner
+        kwargs["STAPEL_CDN"] = {"ASSET_TYPES": ("post",), "REQUIRE_DECODER": False}
+        kwargs["MEDIA_ROOT"] = tempfile.mkdtemp(prefix="stapel_moderation_media_")
+        kwargs["MIGRATION_MODULES"] = {**kwargs["MIGRATION_MODULES"], "cdn": None}
     return kwargs
 
 
