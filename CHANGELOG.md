@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.10.0] — 2026-12-16
 
 Evidence media is claimed. **Breaking for deployments** (floors, backfill); the
 API is unchanged. No migration, no DDL.
