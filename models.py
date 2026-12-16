@@ -465,7 +465,7 @@ class Report(models.Model):
         service="moderation", entity_type="report",
         extra_refs=report_evidence_refs,
         watch=("evidence",),
-        proof="tests/test_cdn_claims.py::test_report_evidence_media_survives_sweep",
+        proof="tests/test_cdn_claims.py::test_report_evidence_media_survives_sweep_while_the_case_is_open",
     )
 
     class Meta:
