@@ -18,7 +18,7 @@ def pytest_configure(config):
     if not settings.configured:
         from stapel_moderation._codegen_settings import settings_kwargs
 
-        settings.configure(**settings_kwargs())
+        settings.configure(**settings_kwargs(with_cdn=True))
         import django
 
         django.setup()
@@ -72,6 +72,10 @@ def _reset_comm_functions():
 
     providers = dict(function_registry._providers)
     schemas = dict(function_registry._schemas)
+    # The suite installs the real stapel_cdn (media-claim proofs), which owns
+    # "cdn.describe"; the screening tests register their own double for it.
+    # The snapshot below brings the real provider back after each test.
+    function_registry._providers.pop("cdn.describe", None)
     yield
     function_registry._providers.clear()
     function_registry._providers.update(providers)

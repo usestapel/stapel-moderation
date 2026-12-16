@@ -27,6 +27,7 @@ import uuid
 
 from django.db import models
 from stapel_core.access import Level, access
+from stapel_core.django.cdn import CdnClaim
 from stapel_core.django.projections.models import ProjectionModel
 
 
@@ -394,6 +395,31 @@ class Case(models.Model):
         return self.state in OPEN_STATES
 
 
+def _evidence_refs(evidence, key):
+    """The CDN refs one evidence blob lists under ``key``.
+
+    Evidence is an opaque JSON object; only a list of strings under the one
+    documented key is read. Shape filtering (``<type>/<64hex>``) is the
+    claim's own job, so a URL or a free-text entry is ignored there.
+    """
+    if not isinstance(evidence, dict):
+        return ()
+    items = evidence.get(key)
+    if not isinstance(items, (list, tuple)):
+        return ()
+    return [item for item in items if isinstance(item, str)]
+
+
+def report_evidence_refs(report):
+    """Media of a reporter's snapshot (``evidence["media"]``)."""
+    return _evidence_refs(report.evidence, "media")
+
+
+def verdict_evidence_refs(verdict):
+    """Media a verdict recorded as judged (``evidence["media_refs"]``)."""
+    return _evidence_refs(verdict.evidence, "media_refs")
+
+
 @access.sensitive
 class Report(models.Model):
     """One user's complaint about one target.
@@ -429,6 +455,18 @@ class Report(models.Model):
     contact_email = models.EmailField(blank=True, default="")
 
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    #: The snapshot's media is evidence: it must outlive the source (a chat
+    #: message deleted after it was reported) for as long as this row exists —
+    #: the open case and then ``RETENTION_DAYS``. There is no soft delete, so
+    #: every stored report is live; the retention purge deletes the case and
+    #: the cascade releases the claim. The key is frozen by a test.
+    cdn_claim = CdnClaim(
+        service="moderation", entity_type="report",
+        extra_refs=report_evidence_refs,
+        watch=("evidence",),
+        proof="tests/test_cdn_claims.py::test_report_evidence_media_survives_sweep",
+    )
 
     class Meta:
         db_table = "moderation_report"
@@ -477,6 +515,15 @@ class Verdict(models.Model):
 
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
 
+    #: A statement of reasons has to stay checkable, so the media a verdict
+    #: judged is held as long as the verdict row exists (case retention).
+    cdn_claim = CdnClaim(
+        service="moderation", entity_type="verdict",
+        extra_refs=verdict_evidence_refs,
+        watch=("evidence",),
+        proof="tests/test_cdn_claims.py::test_verdict_evidence_media_survives_sweep",
+    )
+
     class Meta:
         db_table = "moderation_verdict"
         ordering = ["-created_at"]
@@ -518,6 +565,12 @@ class CaseEvent(models.Model):
     payload = models.JSONField(default=dict, blank=True)
 
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    #: Ids and states about a case's life, never media: any ref that appears
+    #: here is a copy of what the report or verdict already claims.
+    CDN_EXEMPT_FIELDS = {
+        "payload": "audit facts derived from Report/Verdict, which hold the media claims",
+    }
 
     class Meta:
         db_table = "moderation_case_event"
