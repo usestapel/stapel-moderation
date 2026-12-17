@@ -48,11 +48,16 @@ jobs:
       - name: Import check
         run: python -c "import stapel_moderation; print('import OK')"
 
+      # stapel-cdn[images] (test extra) needs the libvips system library: the CDN
+      # re-encodes every upload with it, and the media-claim proofs upload.
+      - name: libvips for the test extra
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libvips-dev
+
       - name: Install test dependencies
         # stapel-tools: tests/test_contract.py drives the contract emitters
         # (capabilities, llms_txt, readme) and fails on ModuleNotFound
         # without it.
-        run: pip install pytest pytest-django pytest-cov "stapel-tools>=0.92.0,<1" "stapel-cdn>=0.33.0,<1.0"
+        run: pip install pytest pytest-django pytest-cov "stapel-tools>=0.92.0,<1" "stapel-cdn[images]>=0.33.0,<1.0"
 
       - name: Tests with coverage
         run: |
@@ -126,11 +131,16 @@ jobs:
       - name: Import check
         run: python -c "import stapel_moderation; print('import OK')"
 
+      # stapel-cdn[images] (test extra) needs the libvips system library: the CDN
+      # re-encodes every upload with it, and the media-claim proofs upload.
+      - name: libvips for the test extra
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libvips-dev
+
       - name: Install test dependencies
         # stapel-tools: tests/test_contract.py drives the contract emitters
         # (capabilities, llms_txt, readme) and fails on ModuleNotFound
         # without it.
-        run: pip install pytest pytest-django pytest-cov "stapel-tools>=0.92.0,<1" "stapel-cdn>=0.33.0,<1.0"
+        run: pip install pytest pytest-django pytest-cov "stapel-tools>=0.92.0,<1" "stapel-cdn[images]>=0.33.0,<1.0"
 
       - name: Tests with coverage
         run: |
