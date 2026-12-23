@@ -124,7 +124,8 @@ class MediaUnresolvable(Exception):
 #: Why one media ref produced no image.
 #: ``configuration`` — it resolved to a relative URL and no origin is set;
 #: ``gone`` — ``cdn.describe`` does not know the ref, or it has no variant;
-#: ``unreachable`` — the CDN or the bytes could not be reached right now;
+#: ``unreachable`` — the CDN or the bytes could not be reached right now, or the
+#: request that carried the ref failed, whatever the reason;
 #: ``unsupported`` — the bytes arrived and are not an accepted image type.
 MEDIA_CAUSE_CONFIGURATION = "configuration"
 MEDIA_CAUSE_GONE = "gone"
@@ -317,6 +318,7 @@ def _fetch_image(url: str) -> Optional[tuple]:
     truncation, because half a JPEG is not a picture.
     """
     import urllib.request
+    from http.client import HTTPException
     from urllib.error import URLError
 
     from .conf import moderation_settings
@@ -328,11 +330,14 @@ def _fetch_image(url: str) -> Optional[tuple]:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             # One byte over the cap is enough to know it is over the cap.
             body = response.read(max_bytes + 1)
+            # A sized read returns a cut-off body without raising; what is left
+            # of Content-Length is the only sign.
+            missing = getattr(response, "length", None) or 0
             declared = ""
             headers = getattr(response, "headers", None)
             if headers is not None:
                 declared = str(headers.get("Content-Type") or "").split(";")[0].strip()
-    except (URLError, OSError, ValueError) as exc:  # noqa: BLE001 — a skip, not a failure
+    except (URLError, OSError, ValueError, HTTPException) as exc:  # noqa: BLE001 — a skip, not a failure
         logger.info("moderation: could not fetch media bytes from %s: %s", url, exc)
         return None
     if not body:
@@ -345,10 +350,17 @@ def _fetch_image(url: str) -> Optional[tuple]:
             max_bytes,
         )
         return None
+    if missing:
+        logger.info(
+            "moderation: media fetch from %s ended %s byte(s) short, skipped", url, missing
+        )
+        return None
     return body, declared
 
 
-def _media_images(content, failures: Optional[dict] = None) -> list:
+def _media_images(
+    content, failures: Optional[dict] = None, sent_refs: Optional[list] = None
+) -> list:
     """Resolve the target's media refs into ``llm.complete`` image entries.
 
     Two transports, and ``MEDIA_TRANSPORT`` finally decides between them:
@@ -363,20 +375,25 @@ def _media_images(content, failures: Optional[dict] = None) -> list:
         the provider cannot reach the fleet inbound, which behind a proxy or
         on a private network is the ordinary case rather than the exotic one.
 
-    Before either of them: ``content.extra["inline_images"]`` short-circuits
-    the whole function. Those are bytes a caller HANDED us — a draft holds
-    photos before any upload has settled into a ref, so there is nothing for
-    ``cdn.describe`` to resolve and nothing to fetch. They arrive already
+    Before either of them come ``content.extra["inline_images"]``. Those are
+    bytes a caller HANDED us — a draft holds photos before any upload has
+    settled into a ref, so there is nothing for ``cdn.describe`` to resolve and
+    nothing to fetch. They arrive already
     validated and bounded (``services._normalize_inline_images``) and go to
     the model as they are, except that a recognised signature corrects a wrong
     ``mime``; an unsupported or unrecognised image is not withheld here.
+
+    ``MAX_MEDIA_PER_CASE`` covers both kinds together. Inline images fill it
+    first, since nobody has seen them yet; refs take what is left, in order.
 
     Every branch that cannot produce a usable image LOGS and continues. A
     silent drop is what let a live stand screen text only for its entire
     lifetime while every case said "screened".
 
     ``failures``, when given, is filled with ``{ref: cause}`` for every ref
-    that produced no image (see :data:`MEDIA_CAUSES`).
+    that produced no image (see :data:`MEDIA_CAUSES`). ``sent_refs``, when given,
+    collects the ref of every image that did not come inline, one entry per
+    image, by URL or by bytes. Inline images always come first in the result.
     """
     import base64
 
@@ -385,15 +402,14 @@ def _media_images(content, failures: Optional[dict] = None) -> list:
     from .conf import moderation_settings
 
     inline = list((content.extra or {}).get("inline_images") or ())
-    if inline:
-        return [_inline_image(entry) for entry in inline]
+    images = [_inline_image(entry) for entry in inline]
 
-    refs = list(content.media or ())[: int(moderation_settings.MAX_MEDIA_PER_CASE)]
+    room = max(0, int(moderation_settings.MAX_MEDIA_PER_CASE) - len(images))
+    refs = list(content.media or ())[:room]
     if not refs:
-        return []
+        return images
     tier = int(moderation_settings.MEDIA_SCREEN_TIER)
     transport = str(moderation_settings.MEDIA_TRANSPORT or "url").lower()
-    images = []
     for ref in refs:
 
         def _note(cause, ref=ref):
@@ -444,6 +460,8 @@ def _media_images(content, failures: Optional[dict] = None) -> list:
 
         if transport != "data_b64":
             images.append({"url": url})
+            if sent_refs is not None:
+                sent_refs.append(str(ref))
             continue
 
         fetched = _fetch_image(url)
@@ -469,7 +487,53 @@ def _media_images(content, failures: Optional[dict] = None) -> list:
         images.append(
             {"data_b64": base64.b64encode(body).decode("ascii"), "mime": mime}
         )
+        if sent_refs is not None:
+            sent_refs.append(str(ref))
     return images
+
+
+def _ask(payload: dict, usage: dict) -> tuple:
+    """One ``llm.complete`` call: ``(envelope, result, decision, confidence)``.
+
+    Raises :class:`ScreeningUnavailable` on all three failure shapes. What the
+    answer cost is added to ``usage`` first, so an unusable one is still billed.
+    """
+    from stapel_core.comm import CommError, call
+
+    from .conf import moderation_settings
+
+    # Level 1: the transport itself.
+    try:
+        envelope = call(
+            "llm.complete",
+            payload,
+            timeout=float(moderation_settings.SCREEN_TIMEOUT_SECONDS),
+        )
+    except CommError as exc:
+        raise ScreeningUnavailable(f"llm.complete unreachable: {exc}") from exc
+
+    # Level 2: the envelope. THE line that makes retries happen at all.
+    if not isinstance(envelope, dict) or envelope.get("status") != "ok":
+        reason = (envelope or {}).get("reason") if isinstance(envelope, dict) else envelope
+        raise ScreeningUnavailable(f"llm.complete returned failure: {reason!r}")
+
+    spent = envelope.get("usage")
+    for key, value in (spent if isinstance(spent, dict) else {}).items():
+        both = isinstance(value, (int, float)) and isinstance(usage.get(key), (int, float))
+        usage[key] = usage[key] + value if both else value
+
+    # Level 3: the shape of the result.
+    result = envelope.get("result")
+    if not isinstance(result, dict):
+        raise ScreeningUnavailable(f"llm.complete result is not an object: {result!r}")
+    decision = result.get("decision")
+    if decision not in ("approved", "rejected", "needs_review"):
+        raise ScreeningUnavailable(f"llm.complete returned decision {decision!r}")
+    try:
+        confidence = float(result.get("confidence"))
+    except (TypeError, ValueError) as exc:
+        raise ScreeningUnavailable("llm.complete returned no usable confidence") from exc
+    return envelope, result, decision, confidence
 
 
 def run_llm(case, content, *, reports=()) -> ScreeningResult:
@@ -478,11 +542,11 @@ def run_llm(case, content, *, reports=()) -> ScreeningResult:
     Raises :class:`ScreeningUnavailable` on all three failure shapes. The
     prompt cache is disabled by the agent for schema and image requests, so
     every call here is paid in full — which is why ``MAX_MEDIA_PER_CASE`` and
-    ``policy["media"]`` exist.
+    ``policy["media"]`` exist. A failed request that carried refs beside inline
+    images, on either transport, is asked once more without the refs, which then
+    count as skipped.
     """
-    from stapel_core.comm import CommError, call
-
-    from . import prompts
+    from . import metrics, prompts
     from .conf import moderation_settings
     from .registry import reasons_for_target, resolve_policy
 
@@ -505,8 +569,9 @@ def run_llm(case, content, *, reports=()) -> ScreeningResult:
     if provider:
         payload["provider"] = provider
     failures: dict = {}
+    sent_refs: list = []
     if policy["media"]:
-        images = _media_images(content, failures)
+        images = _media_images(content, failures, sent_refs)
         if images:
             payload["images"] = images
         elif content.media:
@@ -543,32 +608,34 @@ def run_llm(case, content, *, reports=()) -> ScreeningResult:
             )
             raise MediaUnresolvable(refs, causes=failures)
 
-    # Level 1: the transport itself.
+    usage: dict = {}
+    dropped: list = []
     try:
-        envelope = call(
-            "llm.complete",
-            payload,
-            timeout=float(moderation_settings.SCREEN_TIMEOUT_SECONDS),
+        envelope, result, decision, confidence = _ask(payload, usage)
+    except ScreeningUnavailable as exc:
+        images = payload.get("images") or []
+        inline = images[: len(images) - len(sent_refs)]
+        if not (inline and sent_refs):
+            raise
+        # One ref the provider cannot fetch, or whose bytes it refuses, fails the
+        # whole request, inline photos included. No failure says reliably that
+        # this was why, so any of them earns one attempt without the refs: a ref
+        # must not decide what happens to a photo the caller handed over.
+        logger.warning(
+            "moderation: case %s failed with %s ref(s) beside inline images (%s) — "
+            "asking once more without the refs",
+            case.id,
+            len(sent_refs),
+            exc,
         )
-    except CommError as exc:
-        raise ScreeningUnavailable(f"llm.complete unreachable: {exc}") from exc
-
-    # Level 2: the envelope. THE line that makes retries happen at all.
-    if not isinstance(envelope, dict) or envelope.get("status") != "ok":
-        reason = (envelope or {}).get("reason") if isinstance(envelope, dict) else envelope
-        raise ScreeningUnavailable(f"llm.complete returned failure: {reason!r}")
-
-    # Level 3: the shape of the result.
-    result = envelope.get("result")
-    if not isinstance(result, dict):
-        raise ScreeningUnavailable(f"llm.complete result is not an object: {result!r}")
-    decision = result.get("decision")
-    if decision not in ("approved", "rejected", "needs_review"):
-        raise ScreeningUnavailable(f"llm.complete returned decision {decision!r}")
-    try:
-        confidence = float(result.get("confidence"))
-    except (TypeError, ValueError) as exc:
-        raise ScreeningUnavailable("llm.complete returned no usable confidence") from exc
+        dropped = sent_refs
+        failures.update(dict.fromkeys(dropped, MEDIA_CAUSE_UNREACHABLE))
+        envelope, result, decision, confidence = _ask(
+            {**payload, "images": inline}, usage
+        )
+        # A rescued failure is still a failure of the provider. One that is not
+        # rescued is counted by the caller, like any other.
+        metrics.record_screen_failure(case.target_type, exc)
 
     reason_code = str(result.get("reason_code") or "")
     floor = float(moderation_settings.LLM_CONFIDENCE_FLOOR or 0)
@@ -586,7 +653,10 @@ def run_llm(case, content, *, reports=()) -> ScreeningResult:
         if decision == VerdictDecision.APPROVED:
             decision = VerdictDecision.NEEDS_REVIEW
             reason_code = REASON_MEDIA_UNAVAILABLE
-        unseen = ", ".join(f"{ref} ({cause})" for ref, cause in failures.items())
+        unseen = ", ".join(
+            f"{ref} ({'the request carrying it failed' if ref in dropped else cause})"
+            for ref, cause in failures.items()
+        )
         rationale = f"{len(failures)} photo(s) not screened: {unseen}. {rationale}"
 
     return ScreeningResult(
@@ -595,12 +665,17 @@ def run_llm(case, content, *, reports=()) -> ScreeningResult:
         reason_code=reason_code,
         rationale=rationale[:500],
         confidence=confidence,
-        media_flags=tuple(result.get("media_flags") or ()),
+        # The prompt names every ref, so the model can cite one it was not shown.
+        # Those known to be skipped are dropped; a ref past MAX_MEDIA_PER_CASE is
+        # not recorded as skipped and can still be cited.
+        media_flags=tuple(
+            flag for flag in result.get("media_flags") or () if str(flag) not in failures
+        ),
         # The prompt version rides along with the provider/size so a
         # verdict stays attributable after the prompt is rewritten.
         model=f"{envelope.get('model') or moderation_settings.LLM_MODEL}"
         f"@prompt{prompts.PROMPT_VERSION}",
-        usage=envelope.get("usage") or {},
+        usage=usage,
         skipped_media=failures,
     )
 

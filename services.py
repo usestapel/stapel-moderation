@@ -1243,7 +1243,9 @@ def screen_draft(
     mean answering "publishable" about a photo nobody looked at. Both doors
     stay open; the inline one is bounded by ``MAX_MEDIA_PER_CASE`` and
     ``MAX_INLINE_IMAGE_BYTES`` and REFUSES rather than trims
-    (:class:`InvalidDraftImage`).
+    (:class:`InvalidDraftImage`). A draft may use both at once and is screened
+    on both: inline images fill ``MAX_MEDIA_PER_CASE`` first, then ``media``
+    refs in order. Refs past the limit are not screened.
 
     **The asymmetry, which is deliberate and load-bearing.**
 
