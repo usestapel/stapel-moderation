@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.10.2] — 2026-12-23
 
 ### Fixed
 
@@ -23,13 +23,30 @@
   `allowed=false`. One exception: when the bytes arrived but are no supported
   image type, `ON_SCREENING_FAILURE = "reject"` still rejects. Refs beyond
   `MAX_MEDIA_PER_CASE` are still not screened.
+  Expect more cases in the moderator queue; the re-screen sweep retries them up
+  to `RESCREEN_MAX_ATTEMPTS` times, each a paid screening when some photos are
+  usable.
+  A rejection under `ON_SCREENING_FAILURE = "reject"` for unsupported image
+  bytes finishes the task as DONE after one attempt, so failed-task alerts do
+  not fire for it; the rejection is recorded as a verdict and emitted as the
+  usual events.
 - Such a verdict carries reason `media_unavailable` when the model had approved,
   and its note names the photos nobody saw. The `verdict` audit row lists them
   with their causes in `skipped_media`.
+- `screen_draft` can now answer `allowed=false` with the reason code
+  `media_unavailable`; a caller that distinguishes reasons should treat it as
+  "a photo could not be checked", not as a content refusal.
 - Fetched media that is not jpeg, png, gif or webp is no longer sent to the
   provider (cause `unsupported`). `ON_SCREENING_FAILURE = "approve"` no longer
   covers such content: with the default `ON_MEDIA_UNAVAILABLE = "dlq"` it is
   held with no verdict.
+
+### Known limits
+
+- Media refs beyond `MAX_MEDIA_PER_CASE` are not screened.
+- A draft sent with both inline `images` and `media` refs is screened on the
+  inline images only.
+- For animated images only the first frame of the screened variant is seen.
 
 ## [0.10.1] — 2026-12-16
 
