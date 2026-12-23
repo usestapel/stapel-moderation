@@ -623,6 +623,255 @@ def test_inline_images_fill_the_limit_before_refs(
     assert llm_double["calls"][0]["images"] == [*entries, *[REF_IMAGE] * len(described)]
 
 
+APPROVES = {"decision": "approved", "reason_code": "", "rationale": "Fine.", "confidence": 0.95}
+REJECTS = {"decision": "rejected", "reason_code": "adult", "rationale": "Adult.", "confidence": 0.95}
+FAILS = {"status": "failure", "reason": "could not download image"}
+POLICIES = ["hold", "approve", "reject"]
+
+
+def _provider(monkeypatch, llm_double, inline_answer):
+    """A provider that cannot fetch any URL and refuses a whole request over it.
+    ``inline_answer`` is what it says without URLs; ``None`` fails that too."""
+    from stapel_core import comm
+
+    real = comm.call
+
+    def _call(name, payload, **kwargs):
+        if name == "llm.complete":
+            dead = any("url" in image for image in payload.get("images") or ())
+            ok = {"status": "ok", "result": inline_answer}
+            llm_double["envelope"] = FAILS if dead or inline_answer is None else ok
+        return real(name, payload, **kwargs)
+
+    monkeypatch.setattr(comm, "call", _call)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize(
+    ("answer", "decision", "reason"),
+    [(REJECTS, "rejected", "adult"), (APPROVES, "needs_review", "media_unavailable")],
+    ids=["violating", "clean"],
+)
+def test_a_ref_the_provider_cannot_fetch_does_not_hide_the_inline_photo(
+    content_double, cdn_double, llm_double, settings, monkeypatch, author_user,
+    policy, answer, decision, reason,
+):
+    """The inline photo is judged on its own, whatever the failure policy."""
+    from stapel_moderation.models import Case, CaseEvent, CaseEventKind
+
+    _provider(monkeypatch, llm_double, answer)
+
+    entries, result = _both_doors(
+        settings, author_user, inline=1, media=["product/802d669"],
+        ON_SCREENING_FAILURE=policy,
+    )
+
+    assert (result.allowed, result.decision, result.reason_code) == (False, decision, reason)
+    assert [c["images"] for c in llm_double["calls"]] == [[*entries, REF_IMAGE], entries]
+    row = CaseEvent.objects.get(
+        case=Case.objects.get(pk=result.case_id), kind=CaseEventKind.VERDICT
+    )
+    assert row.payload["skipped_media"] == {"product/802d669": "unreachable"}
+
+
+@pytest.mark.parametrize(
+    ("policy", "allowed", "decision", "has_case"),
+    [
+        ("hold", False, "needs_review", False),
+        ("approve", True, "approved", False),
+        ("reject", False, "rejected", True),
+    ],
+)
+def test_a_failed_inline_only_retry_leaves_the_policy_to_decide(
+    content_double, cdn_double, llm_double, settings, monkeypatch, author_user,
+    policy, allowed, decision, has_case,
+):
+    _provider(monkeypatch, llm_double, None)
+
+    _entries, result = _both_doors(
+        settings, author_user, inline=1, media=["product/802d669"],
+        ON_SCREENING_FAILURE=policy,
+    )
+
+    assert len(llm_double["calls"]) == 2, "one retry, never a loop"
+    assert (result.allowed, result.decision) == (allowed, decision)
+    assert result.reason_code == "screening_unavailable"
+    assert bool(result.case_id) is has_case
+
+
+@pytest.mark.parametrize(
+    ("inline", "media", "transport"),
+    [
+        (0, ["product/802d669"], "url"),
+        (1, [], "url"),
+        (1, ["product/802d669"], "data_b64"),
+    ],
+    ids=["refs-only", "inline-only", "data_b64"],
+)
+def test_nothing_else_is_asked_twice(
+    content_double, cdn_double, llm_double, settings, monkeypatch, author_user,
+    inline, media, transport,
+):
+    from stapel_moderation import screening
+
+    monkeypatch.setattr(screening, "_fetch_image", lambda url: (JPEG, "image/jpeg"))
+    _provider(monkeypatch, llm_double, None)
+
+    _both_doors(
+        settings, author_user, inline=inline, media=media, MEDIA_TRANSPORT=transport
+    )
+
+    assert len(llm_double["calls"]) == 1
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize(
+    ("answer", "decision", "state"),
+    [(REJECTS, "rejected", "resolved"), (APPROVES, "needs_review", "queued")],
+    ids=["violating", "clean"],
+)
+def test_a_listing_with_inline_images_takes_the_same_path(
+    content_double, llm_double, cdn_double, settings, monkeypatch,
+    policy, answer, decision, state,
+):
+    """A ``content_function`` may hand over ``inline_images`` of its own."""
+    from stapel_core.comm import mutate_and_emit
+
+    settings.STAPEL_MODERATION = {
+        "MEDIA_BASE_URL": "https://cdn.example.test",
+        "ON_SCREENING_FAILURE": policy,
+    }
+    entry = {"data_b64": _blob(), "mime": "image/jpeg"}
+    monkeypatch.setattr(
+        services,
+        "fetch_content",
+        lambda *args, **kwargs: services.TargetContent(
+            text="A bicycle", media=("product/802d669",), extra={"inline_images": [entry]}
+        ),
+    )
+    _provider(monkeypatch, llm_double, answer)
+
+    with mutate_and_emit() as emit_event:
+        case, _created = services.open_case(
+            "listing", "42", origin="submission", emit_event=emit_event
+        )
+    with mutate_and_emit() as emit_event:
+        services.start_screening(case, emit_event=emit_event)
+
+    case.refresh_from_db()
+    assert [c["images"] for c in llm_double["calls"]] == [[entry, REF_IMAGE], [entry]]
+    assert case.screen_attempts == 1
+    assert (case.state, case.last_verdict.decision) == (state, decision)
+
+
+JPEG = b"\xff\xd8\xff\xe0" + b"x" * 16
+
+
+def test_both_doors_over_data_b64_send_only_bytes(
+    content_double, cdn_double, llm_double, settings, monkeypatch, author_user
+):
+    import base64
+
+    from stapel_moderation import screening
+
+    monkeypatch.setattr(screening, "_fetch_image", lambda url: (JPEG, "image/webp"))
+
+    entries, result = _both_doors(
+        settings, author_user, inline=1, media=["product/802d669"],
+        MEDIA_TRANSPORT="data_b64",
+    )
+
+    fetched = {"data_b64": base64.b64encode(JPEG).decode("ascii"), "mime": "image/jpeg"}
+    assert llm_double["calls"][0]["images"] == [*entries, fetched]
+    assert result.allowed is True
+
+
+@pytest.mark.parametrize(
+    ("cause", "fetched", "base"),
+    [
+        ("unsupported", (b"<html>", "text/html"), "https://cdn.example.test"),
+        ("unreachable", None, "https://cdn.example.test"),
+        ("configuration", (JPEG, "image/jpeg"), ""),
+    ],
+)
+def test_every_cause_beside_a_usable_inline_image_is_not_allowed(
+    content_double, cdn_double, llm_double, settings, monkeypatch, author_user,
+    cause, fetched, base,
+):
+    from stapel_moderation import screening
+
+    monkeypatch.setattr(screening, "_fetch_image", lambda url: fetched)
+
+    entries, result = _both_doors(
+        settings, author_user, inline=1, media=["product/802d669"],
+        MEDIA_TRANSPORT="data_b64", MEDIA_BASE_URL=base,
+    )
+
+    assert llm_double["calls"][0]["images"] == entries
+    assert result.allowed is False
+    assert result.reason_code == "media_unavailable"
+    assert f"product/802d669 ({cause})" in result.rationale
+
+
+@pytest.fixture(
+    params=[
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n40\r\n\xff\xd8\xff",
+        b"HTTP/1.1 200 OK\r\nContent-Length: 4000\r\n\r\n\xff\xd8\xff",
+        b"not http at all\r\n\r\n",
+    ],
+    ids=["truncated-chunk", "short-body", "garbage-status-line"],
+)
+def broken_origin(request, monkeypatch):
+    """A real HTTP origin that answers wrongly and hangs up."""
+    import socketserver
+    import threading
+
+    class _Handler(socketserver.BaseRequestHandler):
+        def handle(self):
+            self.request.recv(65536)
+            self.request.sendall(request.param)
+
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    with socketserver.TCPServer(("127.0.0.1", 0), _Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+        server.shutdown()
+        thread.join()
+
+
+def test_a_broken_origin_does_not_lose_the_answer_about_the_inline_image(
+    content_double, cdn_double, llm_double, settings, author_user, broken_origin
+):
+    """The model rejects the inline photo; the ref's origin breaks mid-answer."""
+    llm_double["envelope"]["result"] = {
+        "decision": "rejected",
+        "reason_code": "adult",
+        "rationale": "Adult content.",
+        "confidence": 0.94,
+    }
+
+    entries, result = _both_doors(
+        settings, author_user, inline=1, media=["product/802d669"],
+        MEDIA_TRANSPORT="data_b64", MEDIA_BASE_URL=broken_origin,
+    )
+
+    assert llm_double["calls"][0]["images"][0] == entries[0]
+    assert result.decision == "rejected"
+    assert result.reason_code == "adult"
+
+
+def test_a_broken_origin_leaves_a_refs_only_draft_answered(
+    content_double, cdn_double, llm_double, settings, author_user, broken_origin
+):
+    _entries, result = _both_doors(
+        settings, author_user, inline=0, media=["product/802d669"],
+        MEDIA_TRANSPORT="data_b64", MEDIA_BASE_URL=broken_origin,
+    )
+
+    assert result.allowed is False
+
+
 def test_the_comm_function_carries_inline_images(
     content_double, llm_double, hostile_cdn, author_user
 ):
