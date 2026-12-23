@@ -44,6 +44,7 @@ from .models import (
     VerdictSource,
 )
 from .registry import (
+    REASON_MEDIA_UNAVAILABLE,
     REASON_SCREENING_FAILED,
     REASON_SCREENING_UNAVAILABLE,
     REASON_SUBJECT_GONE,
@@ -1274,8 +1275,9 @@ def screen_draft(
     the shape of fail-open that published unscreened listings on the
     predecessor system for half an hour after its provider went down.
 
-    Raises :class:`~stapel_moderation.screening.MediaUnresolvable` when the
-    draft carries ``media`` refs and not one of them yields a usable photo.
+    **A photo nobody saw is never cleared.** When any declared ``media`` ref is
+    skipped, an approval becomes ``needs_review``; when not one yields a usable
+    photo, the answer is ``allowed=False`` with reason ``media_unavailable``.
 
     **A failure writes nothing down (0.7.0).** The ``hold`` answer to an
     unavailable screener no longer persists a case with a ``needs_review``
@@ -1289,7 +1291,7 @@ def screen_draft(
     import uuid
 
     from .conf import moderation_settings
-    from .screening import ScreeningUnavailable, get_screener
+    from .screening import MediaUnresolvable, ScreeningUnavailable, get_screener
 
     policy = resolve_policy(target_type)
     target_key = f"{DRAFT_KEY_PREFIX}{uuid.uuid4().hex}"
@@ -1341,6 +1343,19 @@ def screen_draft(
             screening_failed = True
             _metrics.record_draft_screen(target_type, _metrics.OUTCOME_UNAVAILABLE)
             _metrics.record_screen_failure(target_type, exc)
+        except MediaUnresolvable as exc:
+            # Answered, not raised: a caller left without an answer may publish.
+            # And never `approve`, which is a trade about outages.
+            logger.warning("moderation: draft media could not be screened: %s", exc)
+            if exc.rejected_by_policy:
+                result = _draft_fallback(
+                    "reject", reason_code=REASON_SCREENING_UNAVAILABLE
+                )
+            else:
+                result = _draft_fallback("hold", reason_code=REASON_MEDIA_UNAVAILABLE)
+            screening_failed = True
+            _metrics.record_draft_screen(target_type, _metrics.OUTCOME_UNAVAILABLE)
+            _metrics.record_screen_failure(target_type, exc.error_class)
         else:
             _metrics.record_draft_screen(target_type, result.decision)
 

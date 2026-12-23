@@ -417,22 +417,73 @@ def test_undecodable_inline_bytes_never_break_the_screener(data_b64):
     assert _media_images(content) == [entry]
 
 
-@pytest.mark.parametrize("ref", ["product/never-uploaded", "product/802d669"])
-def test_a_draft_with_no_usable_photo_raises(
-    content_double, cdn_double, llm_double, settings, monkeypatch, ref
+@pytest.mark.parametrize("second", [b"<html>", b"\xff\xd8\xff\xe0"], ids=["bad", "good"])
+def test_a_draft_with_a_photo_nobody_saw_is_not_allowed(
+    content_double, cdn_double, llm_double, settings, monkeypatch, author_user, second
 ):
-    """An unknown ref and a ref whose bytes are no image end the same way."""
     from stapel_moderation import screening
 
     settings.STAPEL_MODERATION = {
         "MEDIA_TRANSPORT": "data_b64",
         "MEDIA_BASE_URL": "https://cdn.internal.test",
     }
+    cdn_double["snapshots"]["product/second"] = {
+        "ref": "product/second",
+        "variants": [{"url": "/media/second", "width": 500}],
+    }
+    monkeypatch.setattr(
+        screening,
+        "_fetch_image",
+        lambda url: (second if "second" in url else b"\xff\xd8\xff\xe0", "image/jpeg"),
+    )
+
+    result = services.screen_draft(
+        target_type="listing",
+        content=_draft(media=["product/802d669", "product/second"]),
+        subject_user_id=author_user.pk,
+    )
+
+    if second == b"<html>":
+        assert result.allowed is False
+        assert result.decision == "needs_review"
+        assert result.reason_code == "media_unavailable"
+        assert "product/second" in result.rationale
+        assert result.case_id
+    else:
+        assert result.allowed is True
+        assert result.case_id is None
+
+
+@pytest.mark.parametrize("ref", ["product/never-uploaded", "product/802d669"])
+@pytest.mark.parametrize("policy", ["hold", "approve", "reject"])
+def test_a_draft_with_no_usable_photo_is_answered_not_raised(
+    content_double, cdn_double, llm_double, settings, monkeypatch, author_user, ref, policy
+):
+    """A caller that gets an exception instead of an answer may publish anyway."""
+    from stapel_moderation import screening
+
+    settings.STAPEL_MODERATION = {
+        "MEDIA_TRANSPORT": "data_b64",
+        "MEDIA_BASE_URL": "https://cdn.internal.test",
+        "ON_SCREENING_FAILURE": policy,
+    }
     monkeypatch.setattr(screening, "_fetch_image", lambda url: (b"<html>", "text/html"))
 
-    with pytest.raises(screening.MediaUnresolvable):
-        services.screen_draft(target_type="listing", content=_draft(media=[ref]))
+    result = services.screen_draft(
+        target_type="listing",
+        content=_draft(media=[ref]),
+        subject_user_id=author_user.pk,
+    )
+
     assert llm_double["calls"] == []
+    assert result.allowed is False
+    if policy == "reject" and ref == "product/802d669":
+        assert result.decision == "rejected"
+        assert result.case_id, "a rejection is appealable"
+    else:
+        assert result.decision == "needs_review"
+        assert result.reason_code == "media_unavailable"
+        assert result.case_id is None
 
 
 def test_a_non_image_mime_is_refused_loudly(content_double, llm_double, author_user):

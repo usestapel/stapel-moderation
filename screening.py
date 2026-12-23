@@ -26,7 +26,7 @@ from dataclasses import dataclass, field, replace
 from typing import Optional
 
 from .models import VerdictDecision, VerdictSource
-from .registry import REASON_LOW_CONFIDENCE
+from .registry import REASON_LOW_CONFIDENCE, REASON_MEDIA_UNAVAILABLE
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +89,18 @@ class MediaUnresolvable(Exception):
         if self.cause == MEDIA_CAUSE_CONFIGURATION:
             return "MediaMisconfigured"
         return "MediaUnavailable"
+
+    @property
+    def rejected_by_policy(self) -> bool:
+        """Whether ``ON_SCREENING_FAILURE = "reject"`` covers this failure.
+
+        Only when bytes arrived and were no supported image: a photo that could
+        not be fetched is governed by ``ON_MEDIA_UNAVAILABLE`` alone.
+        """
+        from .conf import moderation_settings
+
+        policy = str(moderation_settings.ON_SCREENING_FAILURE or "hold").lower()
+        return policy == "reject" and MEDIA_CAUSE_UNSUPPORTED in self.causes.values()
 
     def _describe(self) -> str:
         refs = ", ".join(self.refs)
@@ -566,11 +578,22 @@ def run_llm(case, content, *, reports=()) -> ScreeningResult:
         decision = VerdictDecision.NEEDS_REVIEW
         reason_code = REASON_LOW_CONFIDENCE
 
+    rationale = str(result.get("rationale") or "")
+    if failures and decision != VerdictDecision.REJECTED:
+        # Skipped is not checked: a photo the model never saw cannot be approved
+        # on the strength of the ones it did. The note leads with it because
+        # that is what the case card shows a moderator.
+        if decision == VerdictDecision.APPROVED:
+            decision = VerdictDecision.NEEDS_REVIEW
+            reason_code = REASON_MEDIA_UNAVAILABLE
+        unseen = ", ".join(f"{ref} ({cause})" for ref, cause in failures.items())
+        rationale = f"{len(failures)} photo(s) not screened: {unseen}. {rationale}"
+
     return ScreeningResult(
         decision=decision,
         source=VerdictSource.LLM,
         reason_code=reason_code,
-        rationale=str(result.get("rationale") or "")[:500],
+        rationale=rationale[:500],
         confidence=confidence,
         media_flags=tuple(result.get("media_flags") or ()),
         # The prompt version rides along with the provider/size so a

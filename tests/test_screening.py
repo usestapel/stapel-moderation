@@ -766,8 +766,11 @@ def test_a_provider_failure_climbs_the_whole_ladder_whatever_its_class(
     assert case.last_error_class == "ScreeningUnavailable"
 
 
-def _screen_photos(content_double, cdn_double, settings, monkeypatch, bodies):
-    """Screen one listing whose refs answer ``bodies`` (``{ref: bytes}``)."""
+def _screen_photos(
+    content_double, cdn_double, settings, monkeypatch, bodies, *, fetch=None, **conf
+):
+    """Screen one listing whose refs answer ``bodies`` (``{ref: bytes}``);
+    ``None`` is a photo whose bytes could not be fetched."""
     from stapel_core.comm import mutate_and_emit
 
     from stapel_moderation import screening
@@ -775,6 +778,7 @@ def _screen_photos(content_double, cdn_double, settings, monkeypatch, bodies):
     settings.STAPEL_MODERATION = {
         "MEDIA_TRANSPORT": "data_b64",
         "MEDIA_BASE_URL": "https://cdn.internal.test",
+        **conf,
     }
     for ref in bodies:
         cdn_double["snapshots"][ref] = {
@@ -782,11 +786,12 @@ def _screen_photos(content_double, cdn_double, settings, monkeypatch, bodies):
             "mime": "image/jpeg",
             "variants": [{"url": f"/media/{ref}", "width": 500}],
         }
-    monkeypatch.setattr(
-        screening,
-        "_fetch_image",
-        lambda url: (bodies[url.split("/media/")[1]], "image/webp"),
-    )
+
+    def _fetch(url):
+        body = bodies[url.split("/media/")[1]]
+        return None if body is None else (body, "image/webp")
+
+    monkeypatch.setattr(screening, "_fetch_image", fetch or _fetch)
     content_double["media"] = list(bodies)
 
     case = _open_case()
@@ -797,10 +802,13 @@ def _screen_photos(content_double, cdn_double, settings, monkeypatch, bodies):
 
 
 @pytest.mark.parametrize("order", [("good", "bad"), ("bad", "good")])
-def test_one_unusable_photo_is_skipped_and_named_on_the_audit_row(
-    content_double, cdn_double, llm_double, settings, monkeypatch, order
+def test_an_unusable_photo_caps_the_verdict_at_needs_review(
+    content_double, cdn_double, llm_double, settings, monkeypatch, ts_lead, order
 ):
-    """The verdict stands on the photo that was seen and says which was not."""
+    """The model approves what it saw. It did not see everything, so a person
+    decides, and the case card tells them why."""
+    from rest_framework.test import APIClient
+
     from stapel_moderation.models import CaseEvent, CaseEventKind
 
     bytes_of = {"good": WEBP_BYTES, "bad": HEIC_BYTES}
@@ -811,10 +819,50 @@ def test_one_unusable_photo_is_skipped_and_named_on_the_audit_row(
 
     (image,) = llm_double["calls"][0]["images"]
     assert image["mime"] == "image/webp"
-    assert case.state == CaseState.RESOLVED
+    assert case.state == CaseState.QUEUED
+    assert case.last_verdict.decision == VerdictDecision.NEEDS_REVIEW
     row = CaseEvent.objects.get(case=case, kind=CaseEventKind.VERDICT)
     assert row.payload["skipped_media"] == {"product/bad": "unsupported"}
-    assert "skipped_media" not in case.last_verdict.evidence
+
+    client = APIClient()
+    client.force_authenticate(ts_lead)
+    card = client.get(f"/moderation/api/v1/cases/{case.id}")
+    assert card.status_code == 200, card.data
+    (verdict,) = card.data["verdicts"]
+    assert verdict["reason_code"] == "media_unavailable"
+    assert "product/bad (unsupported)" in verdict["note"]
+
+
+@pytest.mark.parametrize(
+    ("decision", "confidence", "state", "recorded", "reason"),
+    [
+        ("rejected", 0.95, CaseState.RESOLVED, "rejected", "fraud"),
+        ("needs_review", 0.95, CaseState.QUEUED, "needs_review", "fraud"),
+        ("approved", 0.01, CaseState.QUEUED, "needs_review", "low_confidence"),
+    ],
+)
+def test_the_cap_never_softens_or_renames_a_stricter_answer(
+    content_double, cdn_double, llm_double, settings, monkeypatch,
+    decision, confidence, state, recorded, reason,
+):
+    llm_double["envelope"]["result"] = {
+        "decision": decision,
+        "reason_code": "fraud",
+        "rationale": "Asks for a deposit.",
+        "confidence": confidence,
+    }
+
+    case = _screen_photos(
+        content_double, cdn_double, settings, monkeypatch,
+        {"product/good": WEBP_BYTES, "product/bad": HEIC_BYTES},
+    )
+
+    assert case.state == state
+    assert case.last_verdict.decision == recorded
+    assert case.last_verdict.reason_code == reason
+    assert "Asks for a deposit." in case.last_verdict.note
+    # A rejection's note is the author's statement of reasons: left alone.
+    assert ("product/bad" in case.last_verdict.note) == (recorded == "needs_review")
 
 
 def test_a_verdict_that_saw_every_photo_names_no_skipped_media(
@@ -831,6 +879,8 @@ def test_a_verdict_that_saw_every_photo_names_no_skipped_media(
         "image/webp",
         "image/jpeg",
     ]
+    assert case.state == CaseState.RESOLVED
+    assert case.last_verdict.decision == VerdictDecision.APPROVED
     row = CaseEvent.objects.get(case=case, kind=CaseEventKind.VERDICT)
     assert "skipped_media" not in row.payload
 
@@ -853,6 +903,57 @@ def test_all_photos_unusable_parks_the_case_with_every_cause(
         "product/a": "unsupported",
         "product/b": "unsupported",
     }
+
+
+@pytest.mark.parametrize("policy", ["hold", "approve"])
+def test_unusable_photos_never_fall_to_an_approving_policy(
+    content_double, cdn_double, http_double, llm_double, settings, monkeypatch, policy
+):
+    case = _screen_photos(
+        content_double, cdn_double, settings, monkeypatch,
+        {"product/a": HEIC_BYTES}, ON_SCREENING_FAILURE=policy,
+    )
+
+    assert case.state == CaseState.DLQ
+    assert case.last_verdict is None
+
+
+@pytest.mark.parametrize(
+    ("body", "state"), [(HEIC_BYTES, CaseState.RESOLVED), (None, CaseState.DLQ)]
+)
+def test_a_rejecting_failure_policy_still_covers_unusable_bytes(
+    content_double, cdn_double, llm_double, settings, monkeypatch, body, state
+):
+    """``reject`` blocked these while the provider was the one refusing them. A
+    photo that could not be fetched never reached that policy and still does not."""
+    case = _screen_photos(
+        content_double, cdn_double, settings, monkeypatch,
+        {"product/a": body}, ON_SCREENING_FAILURE="reject",
+    )
+
+    assert llm_double["calls"] == []
+    assert case.state == state
+    if state == CaseState.RESOLVED:
+        verdict = case.verdicts.get()
+        assert verdict.decision == VerdictDecision.REJECTED
+        assert verdict.source == VerdictSource.POLICY_DEFAULT
+
+
+def test_a_moderator_who_decided_during_the_fetch_is_not_overruled(
+    content_double, cdn_double, llm_double, settings, monkeypatch
+):
+    from stapel_moderation.models import Case
+
+    def _decide(url):
+        services.resolve_case(Case.objects.get(), decision=VerdictDecision.APPROVED)
+        return HEIC_BYTES, "image/heic"
+
+    case = _screen_photos(
+        content_double, cdn_double, settings, monkeypatch,
+        {"product/a": HEIC_BYTES}, fetch=_decide, ON_SCREENING_FAILURE="reject",
+    )
+
+    assert case.verdicts.get().decision == VerdictDecision.APPROVED
 
 
 def test_the_inline_fetch_honours_the_size_cap(
@@ -1097,10 +1198,10 @@ def test_the_review_fork_is_a_declared_confession(settings):
     assert "stapel_moderation.E010" in {getattr(m, "id", "") for m in run_checks()}
 
 
-def test_one_resolvable_ref_among_several_still_screens(
+def test_one_resolvable_ref_among_several_is_screened_but_not_approved(
     content_double, cdn_double, llm_double, settings
 ):
-    """Partial resolution is not degradation — do not send real work to a human."""
+    """The resolvable photo is still judged; the other one was not looked at."""
     settings.STAPEL_MODERATION = {"MEDIA_BASE_URL": "https://cdn.example.test"}
     content_double["media"] = ["product/never-uploaded", "product/802d669"]
 
@@ -1114,7 +1215,35 @@ def test_one_resolvable_ref_among_several_still_screens(
         {"url": "https://cdn.example.test/media/cdn/product/802d669/1080w.webp"}
     ]
     case.refresh_from_db()
-    assert case.last_verdict.decision == "approved"
+    assert case.state == CaseState.QUEUED
+    assert case.last_verdict.decision == "needs_review"
+    assert case.last_verdict.reason_code == "media_unavailable"
+    assert "product/never-uploaded (gone)" in case.last_verdict.note
+
+
+@pytest.mark.parametrize("transport", ["url", "data_b64"])
+def test_a_photo_skipped_for_configuration_is_not_approved(
+    content_double, cdn_double, http_double, llm_double, settings, transport
+):
+    """One absolute URL, one relative, and no origin to resolve it against."""
+    from stapel_core.comm import mutate_and_emit
+
+    settings.STAPEL_MODERATION = {"MEDIA_TRANSPORT": transport, "MEDIA_BASE_URL": ""}
+    cdn_double["snapshots"]["product/absolute"] = {
+        "ref": "product/absolute",
+        "variants": [{"url": "https://cdn.example.test/a.webp", "width": 500}],
+    }
+    content_double["media"] = ["product/absolute", "product/802d669"]
+
+    case = _open_case()
+    with mutate_and_emit() as emit_event:
+        services.start_screening(case, emit_event=emit_event)
+
+    case.refresh_from_db()
+    assert len(llm_double["calls"][0]["images"]) == 1
+    assert case.last_verdict.decision == "needs_review"
+    assert case.last_verdict.reason_code == "media_unavailable"
+    assert "product/802d669 (configuration)" in case.last_verdict.note
 
 
 def test_a_listing_with_no_photos_at_all_is_screened_on_its_text(

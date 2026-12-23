@@ -8,21 +8,28 @@
   taken from the original upload instead of the bytes sent**, so a jpeg with a
   webp variant was refused by the provider, retried three times and
   dead-lettered. The type now comes from the signature of the fetched bytes.
-- Fetched media that is not jpeg, png, gif or webp is no longer sent. **Two
-  outcomes change for such targets under `"data_b64"`**, which used to fail at
-  the provider and end under `ON_SCREENING_FAILURE`:
-  - when other photos are usable, the case can now reach a verdict on those and
-    the text. The `verdict` audit row names every skipped ref and its cause in
-    `skipped_media`. An approved draft persists nothing, so for it the skip is
-    only logged;
-  - when no photo is usable, `ON_MEDIA_UNAVAILABLE` governs: the case is parked
-    as `MediaUnavailable`, like any other unresolvable media, with
-    `media_cause: "unsupported"`. `screen_draft` raises `MediaUnresolvable`, as
-    it already did for refs that do not resolve.
 - Inline images supplied by the caller (`screen_draft(images=...)`) get their
   `mime` corrected when the bytes are recognisably jpeg, png, gif or webp.
   Anything else is still sent with the caller's `mime`, so an unsupported inline
   image can still be refused by the provider.
+
+### Changed
+
+- A screening that could not see every photo no longer approves. If any declared
+  media ref is skipped (unsupported, unreachable, gone or unconfigured), an
+  `approved` answer becomes `needs_review`, for listings and drafts, on both
+  transports; previously such content could be approved. If no photo is usable,
+  the case is parked under `ON_MEDIA_UNAVAILABLE`, and `screen_draft` returns
+  `allowed=false`. One exception: when the bytes arrived but are no supported
+  image type, `ON_SCREENING_FAILURE = "reject"` still rejects. Refs beyond
+  `MAX_MEDIA_PER_CASE` are still not screened.
+- Such a verdict carries reason `media_unavailable` when the model had approved,
+  and its note names the photos nobody saw. The `verdict` audit row lists them
+  with their causes in `skipped_media`.
+- Fetched media that is not jpeg, png, gif or webp is no longer sent to the
+  provider (cause `unsupported`). `ON_SCREENING_FAILURE = "approve"` no longer
+  covers such content: with the default `ON_MEDIA_UNAVAILABLE = "dlq"` it is
+  held with no verdict.
 
 ## [0.10.1] — 2026-12-16
 

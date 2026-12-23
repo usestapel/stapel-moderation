@@ -280,8 +280,7 @@ model, a wrong `mime` corrected when the signature is known, for a draft whose u
 door refuses rather than trims — over `MAX_MEDIA_PER_CASE` or
 `MAX_INLINE_IMAGE_BYTES`, on a non-`image/*` mime, or on bytes that are not
 base64, the call raises `InvalidDraftImage` instead of quietly screening some
-of the photos and answering about all of them. When `media` refs are given and
-none yields a usable photo, it raises `MediaUnresolvable`.
+of the photos and answering about all of them.
 
 **Calls**: each policy's `content_function`, `llm.complete`, `cdn.describe`,
 `request_notification`, `blacklist_user`/`unblacklist_user`. There is not one
@@ -344,13 +343,19 @@ No migration. On a host that runs the CDN:
   `MEDIA_FETCH_TIMEOUT_SECONDS`) and the origin may be internal — which is the
   configuration for an auth-gated or non-public CDN. Fetched bytes are labelled
   by their own signature, and anything but jpeg, png, gif or webp is skipped
-  (cause `unsupported`): named in `skipped_media` on the `verdict` audit row, or
-  parked under `ON_MEDIA_UNAVAILABLE` when no photo is left. Caller-supplied
-  inline `images` are only relabelled, never withheld. With no origin set, a
-  relative image is skipped and logged, and `W007` names it at boot: a
-  deployment that drops every photo from every screening is indistinguishable
-  at runtime from one that screens them, which is how one stand ran its whole
-  life without a screener ever seeing a photo.
+  (cause `unsupported`). Caller-supplied inline `images` are only relabelled,
+  never withheld. With no origin set, a relative image is skipped and logged,
+  and `W007` names it at boot: a deployment that drops every photo from every
+  screening is indistinguishable at runtime from one that screens them, which is
+  how one stand ran its whole life without a screener ever seeing a photo.
+- A screening that could not see every photo no longer approves. If any declared
+  media ref is skipped (unsupported, unreachable, gone or unconfigured), an
+  `approved` answer becomes `needs_review`, for listings and drafts, on both
+  transports. If no photo is usable, the case is parked under
+  `ON_MEDIA_UNAVAILABLE`, and `screen_draft` returns `allowed=false`. One
+  exception: when the bytes arrived but are no supported image type,
+  `ON_SCREENING_FAILURE = "reject"` still rejects. Refs beyond
+  `MAX_MEDIA_PER_CASE` are still not screened.
 
 ## Known limitations (stated, not hidden)
 

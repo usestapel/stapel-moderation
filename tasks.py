@@ -168,6 +168,18 @@ def screen_case(payload: dict) -> dict:
             seconds=_time.monotonic() - _started,
         )
         _metrics.record_screen_failure(case.target_type, exc.error_class)
+        if exc.rejected_by_policy:
+            with transaction.atomic():
+                # Re-read under the lock: a moderator may have acted meanwhile.
+                case = Case.objects.select_for_update().get(pk=case.pk)
+                if case.state != CaseState.SCREENING:
+                    return {"skipped": case.state}
+                apply_screening_failure(case, error=f"{exc.error_class}({str(exc)!r})")
+            return {
+                "case_id": str(case.id),
+                "decision": VerdictDecision.REJECTED,
+                "media_cause": exc.cause,
+            }
         surfaced = (
             str(moderation_settings.ON_MEDIA_UNAVAILABLE or "dlq").lower() == "review"
         )
@@ -233,7 +245,8 @@ def apply_screening_failure(case, *, error: str = "") -> None:
     """Apply ``ON_SCREENING_FAILURE`` to a case whose screening was parked.
 
     Called from the ``task.failed`` subscriber, once the comm ladder has spent
-    ``SCREEN_MAX_ATTEMPTS``.
+    ``SCREEN_MAX_ATTEMPTS``, and from ``screen_case`` for the ``"reject"`` policy
+    when a case's photos are no supported image type.
 
     **``hold`` now dead-letters instead of rendering a verdict (0.7.0).** It
     still holds — the case stays open, nothing is published on the strength of

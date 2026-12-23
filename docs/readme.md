@@ -140,8 +140,7 @@ Two properties make it a moderation decision rather than a convenience:
 A screener that could not answer never returns `allowed=True`: unavailability
 goes through the same `ON_SCREENING_FAILURE` / `ON_SCREENING_UNAVAILABLE`
 switches as the asynchronous path, and under the shipped `"hold"` the caller
-is told the draft could not be cleared. A draft whose `media` refs yield no
-usable photo raises `MediaUnresolvable` instead of answering.
+is told the draft could not be cleared.
 
 ## Screening a photo, not just the text around it
 
@@ -158,6 +157,15 @@ than sent to a provider that will answer `invalid_image_url`, and `W007` names
 the misconfiguration at boot. It has to be named: a deployment that screens
 every photo out of every screening looks, at runtime, exactly like one that
 screens them.
+
+A screening that could not see every photo no longer approves. If any declared
+media ref is skipped (unsupported, unreachable, gone or unconfigured), an
+`approved` answer becomes `needs_review`, for listings and drafts, on both
+transports. If no photo is usable, the case is parked under
+`ON_MEDIA_UNAVAILABLE`, and `screen_draft` returns `allowed=false`. One
+exception: when the bytes arrived but are no supported image type,
+`ON_SCREENING_FAILURE = "reject"` still rejects. Refs beyond
+`MAX_MEDIA_PER_CASE` are still not screened.
 
 ## The switches that ship closed
 
