@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.10.3] — 2026-12-23
+
 ### Fixed
 
 - **A draft sent with both inline `images` and `media` refs was screened on the
