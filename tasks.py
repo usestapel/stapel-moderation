@@ -36,7 +36,11 @@ from stapel_core.comm import task_handler
 
 # Re-exported so a caller can catch it without importing two modules, and so
 # the "raise, never return" contract is visible from this file.
-from .screening import MediaUnresolvable, ScreeningUnavailable  # noqa: F401  (re-export)
+from .screening import (  # noqa: F401  (re-export)
+    MediaUnresolvable,
+    ScreeningRefused,
+    ScreeningUnavailable,
+)
 from .services import SCREEN_TASK
 
 logger = logging.getLogger(__name__)
@@ -72,7 +76,8 @@ def screen_case(payload: dict) -> dict:
     ladder: a returned failure envelope marks the task DONE. The three shapes
     that raise :class:`~stapel_moderation.screening.ScreeningUnavailable` are
     listed in ``screening.run_llm``; ``ContentUnavailable`` (the target module
-    is down) raises for the same reason. What does NOT raise is
+    is down) raises for the same reason. A ``ScreeningRefused`` does not: the
+    provider judged the request and would refuse it again. Nor does
     ``TargetNotFound``: a target that no longer exists will not exist on the
     next attempt either, so the case is dismissed instead of being retried
     into the FAILED park.
@@ -186,6 +191,19 @@ def screen_case(payload: dict) -> dict:
             "media_cause": exc.cause,
             "media_refs": list(exc.refs),
         }
+    except ScreeningRefused as exc:
+        # The provider refused the request itself; attempts two and three would
+        # resend it unchanged. Same policy as an exhausted ladder, one attempt.
+        _metrics.record_screen(
+            case.target_type,
+            _metrics.OUTCOME_UNAVAILABLE,
+            seconds=_time.monotonic() - _started,
+        )
+        _metrics.record_screen_failure(case.target_type, _metrics.ERROR_CLASS_SCREENING)
+        apply_screening_failure(
+            case, error=f"{_metrics.ERROR_CLASS_SCREENING}({str(exc)!r})"
+        )
+        return {"case_id": str(case.id), "refused": "screening_refused"}
     except Exception as exc:
         _metrics.record_screen(
             case.target_type,
@@ -232,7 +250,8 @@ def apply_screening_failure(case, *, error: str = "") -> None:
     """Apply ``ON_SCREENING_FAILURE`` to a case whose screening was parked.
 
     Called from the ``task.failed`` subscriber, once the comm ladder has spent
-    ``SCREEN_MAX_ATTEMPTS``.
+    ``SCREEN_MAX_ATTEMPTS``, and from ``screen_case`` directly when the provider
+    refused the request itself.
 
     **``hold`` now dead-letters instead of rendering a verdict (0.7.0).** It
     still holds — the case stays open, nothing is published on the strength of
@@ -756,6 +775,7 @@ __all__ = [
     "RESCREEN_TASK_NAME",
     "SWEEP_TASK_NAME",
     "MediaUnresolvable",
+    "ScreeningRefused",
     "ScreeningUnavailable",
     "apply_screening_failure",
     "expire_sanctions",

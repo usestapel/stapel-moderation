@@ -1,5 +1,24 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- **With `MEDIA_TRANSPORT = "data_b64"` the image type sent to the model was
+  taken from the original upload instead of the bytes sent**, so a jpeg with a
+  webp variant was refused by the provider, retried three times and
+  dead-lettered. The type now comes from the signature of the bytes. Bytes that
+  are not jpeg, png, gif or webp are not sent: the case is parked after one
+  attempt as `MediaUnavailable`, with `media_cause: "unsupported"` in the audit
+  row. Inline draft images with a recognised signature are relabelled the same
+  way.
+- An `llm.complete` failure that carries `failure_class: "input"` (the provider
+  refused the request itself) applies `ON_SCREENING_FAILURE` after one attempt
+  instead of three. Failures without that field are retried as before.
+- `screen_draft` answers `allowed=False` / `screening_unavailable` when none of
+  a draft's media refs can be shown to the model, instead of raising
+  `MediaUnresolvable` at the caller.
+
 ## [0.10.1] — 2026-12-16
 
 Fix: `Report.cdn_claim` named a proof test that does not exist (CDN004 from

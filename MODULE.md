@@ -341,7 +341,9 @@ No migration. On a host that runs the CDN:
   it must be reachable from outside the fleet; under `"data_b64"` this process
   fetches the bytes itself (bounded by `MEDIA_FETCH_MAX_BYTES` and
   `MEDIA_FETCH_TIMEOUT_SECONDS`) and the origin may be internal — which is the
-  configuration for an auth-gated or non-public CDN. With no origin set, a
+  configuration for an auth-gated or non-public CDN. Inlined bytes are labelled
+  by their own signature, and anything but jpeg, png, gif or webp is not sent
+  (`media_cause: "unsupported"`). With no origin set, a
   relative image is skipped and logged, and `W007` names it at boot: a
   deployment that drops every photo from every screening is indistinguishable
   at runtime from one that screens them, which is how one stand ran its whole

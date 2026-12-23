@@ -362,6 +362,46 @@ def test_inline_image_bytes_reach_the_model_without_the_cdn(
     ]
 
 
+def test_a_mislabelled_inline_image_is_sent_as_what_it_is(
+    content_double, llm_double, hostile_cdn, author_user
+):
+    """The caller's label is a claim; the signature of the bytes is the fact."""
+    import base64
+
+    blob = base64.b64encode(b"RIFF\x1a\x00\x00\x00WEBPVP8 " + b"x" * 80).decode("ascii")
+
+    services.screen_draft(
+        target_type="listing",
+        content=_draft(),
+        subject_user_id=author_user.pk,
+        images=[{"data_b64": blob, "mime": "image/jpeg"}],
+    )
+
+    assert llm_double["calls"][0]["images"] == [{"data_b64": blob, "mime": "image/webp"}]
+
+
+@pytest.mark.parametrize("policy", ["hold", "approve"])
+def test_a_draft_whose_photos_cannot_be_shown_is_held_not_raised(
+    content_double, cdn_double, llm_double, settings, author_user, policy
+):
+    """No model saw the photos, so ``ON_SCREENING_FAILURE`` cannot clear them."""
+    settings.STAPEL_MODERATION = {
+        "MEDIA_BASE_URL": "https://cdn.example.test",
+        "ON_SCREENING_FAILURE": policy,
+    }
+
+    result = services.screen_draft(
+        target_type="listing",
+        content=_draft(media=["product/never-uploaded"]),
+        subject_user_id=author_user.pk,
+    )
+
+    assert result.allowed is False
+    assert result.reason_code == "screening_unavailable"
+    assert result.case_id is None
+    assert llm_double["calls"] == []
+
+
 def test_a_non_image_mime_is_refused_loudly(content_double, llm_double, author_user):
     """Refused, not skipped. A dropped image would come back as allowed=True
     about content nobody screened — the very failure this release fixes."""

@@ -454,6 +454,15 @@ def test_redelivered_screen_task_is_a_no_op(content_double, llm_double):
 # ── Media transport: the screener has to hand over a fetchable image ──
 
 
+#: The shortest bodies that carry each format's real signature.
+WEBP_BYTES = b"RIFF\x1a\x00\x00\x00WEBPVP8 " + b"\x00" * 16
+JPEG_BYTES = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + b"\x00" * 16
+PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+GIF_BYTES = b"GIF89a" + b"\x00" * 16
+AVIF_BYTES = b"\x00\x00\x00\x1cftypavif" + b"\x00" * 16
+HEIC_BYTES = b"\x00\x00\x00\x18ftypheic" + b"\x00" * 16
+
+
 class _FakeResponse:
     """The bounded-read shape :func:`urllib.request.urlopen` answers with."""
 
@@ -482,7 +491,7 @@ def http_double(monkeypatch):
 
     state = {
         "calls": [],
-        "body": b"RIFF-webp-bytes",
+        "body": WEBP_BYTES,
         "content_type": "image/webp",
         "error": None,
     }
@@ -616,6 +625,120 @@ def test_data_b64_transport_inlines_the_bytes(
     assert http_double["calls"][0]["url"] == (
         "https://cdn.internal.test/media/cdn/product/802d669/1080w.webp"
     )
+
+
+def _screen_inline(content_double, cdn_double, settings, *, original="image/jpeg"):
+    """Screen one listing over ``data_b64``, with the CDN's real answer shape:
+    the ref carries the ORIGINAL's mime and its variants carry none."""
+    from stapel_core.comm import mutate_and_emit
+
+    settings.STAPEL_MODERATION = {
+        "MEDIA_TRANSPORT": "data_b64",
+        "MEDIA_BASE_URL": "https://cdn.internal.test",
+    }
+    snapshot = cdn_double["snapshots"]["product/802d669"]
+    snapshot["mime"] = original
+    for variant in snapshot["variants"]:
+        variant.pop("mime", None)
+    content_double["media"] = ["product/802d669"]
+
+    case = _open_case()
+    with mutate_and_emit() as emit_event:
+        services.start_screening(case, emit_event=emit_event)
+    case.refresh_from_db()
+    return case
+
+
+def test_a_resized_variant_is_sent_as_the_type_of_its_own_bytes(
+    content_double, cdn_double, http_double, llm_double, settings
+):
+    """A jpeg original with a webp variant: the bytes sent are webp.
+
+    Labelled with the original's type, the provider refuses the request.
+    """
+    case = _screen_inline(content_double, cdn_double, settings)
+
+    (image,) = llm_double["calls"][0]["images"]
+    assert image["mime"] == "image/webp"
+    assert case.last_verdict.decision == "approved"
+
+
+@pytest.mark.parametrize(
+    "content_type", ["application/octet-stream", "image/jpeg", ""]
+)
+def test_a_wrong_content_type_does_not_relabel_the_bytes(
+    content_double, cdn_double, http_double, llm_double, settings, content_type
+):
+    http_double["content_type"] = content_type
+
+    _screen_inline(content_double, cdn_double, settings)
+
+    (image,) = llm_double["calls"][0]["images"]
+    assert image["mime"] == "image/webp"
+
+
+@pytest.mark.parametrize(
+    ("body", "content_type"),
+    [
+        (b"<html>please sign in</html>", "image/webp"),
+        (AVIF_BYTES, "image/avif"),
+        (HEIC_BYTES, "image/heic"),
+    ],
+)
+def test_bytes_no_provider_accepts_are_refused_once_and_never_sent(
+    content_double, cdn_double, http_double, llm_double, settings, body, content_type
+):
+    """The same bytes come back on attempt two, so there is no attempt two."""
+    from stapel_moderation.models import CaseEvent, CaseEventKind
+
+    http_double["body"] = body
+    http_double["content_type"] = content_type
+
+    case = _screen_inline(content_double, cdn_double, settings)
+
+    assert llm_double["calls"] == []
+    assert case.state == CaseState.DLQ
+    assert case.last_verdict is None
+    assert case.screen_attempts == 1
+    assert TaskRecord.objects.get(id=case.screen_task_id).state == TaskRecord.DONE
+    assert case.last_error_class == "MediaUnavailable"
+    assert "not an image type" in case.last_error
+    row = CaseEvent.objects.get(case=case, kind=CaseEventKind.DEAD_LETTERED)
+    assert row.payload["media_cause"] == "unsupported"
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (JPEG_BYTES, "image/jpeg"),
+        (PNG_BYTES, "image/png"),
+        (GIF_BYTES, "image/gif"),
+        (WEBP_BYTES, "image/webp"),
+        (AVIF_BYTES, "image/avif"),
+        (HEIC_BYTES, "image/heic"),
+        (b"RIFF\x00\x00\x00\x00WAVEfmt ", ""),
+        (b"\xff\xd8", ""),
+        (b"", ""),
+    ],
+)
+def test_the_media_type_is_read_from_the_signature(body, expected):
+    from stapel_moderation.screening import sniff_image_type
+
+    assert sniff_image_type(body) == expected
+
+
+def test_the_url_transport_neither_fetches_nor_labels(
+    content_double, cdn_double, http_double, llm_double, settings
+):
+    from stapel_moderation.screening import _media_images
+
+    settings.STAPEL_MODERATION = {"MEDIA_BASE_URL": "https://cdn.example.test"}
+    cdn_double["snapshots"]["product/802d669"]["mime"] = "image/jpeg"
+
+    assert _media_images(_media_content()) == [
+        {"url": "https://cdn.example.test/media/cdn/product/802d669/1080w.webp"}
+    ]
+    assert http_double["calls"] == []
 
 
 def test_the_inline_fetch_honours_the_size_cap(
@@ -895,6 +1018,35 @@ def test_a_listing_with_no_photos_at_all_is_screened_on_its_text(
 
     case.refresh_from_db()
     assert case.last_verdict.decision == "approved"
+
+
+# ── A refused request is not an outage ───────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("failure_class", "attempts"), [("input", 1), ("provider", 3), (None, 3)]
+)
+def test_only_a_refusal_of_the_input_skips_the_retry_ladder(
+    content_double, llm_double, failure_class, attempts
+):
+    """``failure_class: input`` says the provider judged the request itself and
+    would refuse it again. Anything else, or silence, may be passing."""
+    from stapel_core.comm import mutate_and_emit
+
+    llm_double["envelope"] = {"status": "failure", "reason": "HTTP 400"}
+    if failure_class:
+        llm_double["envelope"]["failure_class"] = failure_class
+
+    case = _open_case()
+    with mutate_and_emit() as emit_event:
+        services.start_screening(case, emit_event=emit_event)
+
+    case.refresh_from_db()
+    assert len(llm_double["calls"]) == attempts
+    assert case.screen_attempts == attempts
+    assert case.state == CaseState.DLQ
+    assert case.last_verdict is None
+    assert case.last_error_class == "ScreeningUnavailable"
 
 
 # ── Configuration versus gone: two parks, two repairs ────────────────

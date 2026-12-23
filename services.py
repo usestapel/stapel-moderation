@@ -1277,7 +1277,7 @@ def screen_draft(
     import uuid
 
     from .conf import moderation_settings
-    from .screening import ScreeningUnavailable, get_screener
+    from .screening import MediaUnresolvable, ScreeningUnavailable, get_screener
 
     policy = resolve_policy(target_type)
     target_key = f"{DRAFT_KEY_PREFIX}{uuid.uuid4().hex}"
@@ -1328,7 +1328,17 @@ def screen_draft(
             )
             screening_failed = True
             _metrics.record_draft_screen(target_type, _metrics.OUTCOME_UNAVAILABLE)
-            _metrics.record_screen_failure(target_type, exc)
+            _metrics.record_screen_failure(
+                target_type, _metrics.ERROR_CLASS_SCREENING
+            )
+        except MediaUnresolvable as exc:
+            # Held whatever ON_SCREENING_FAILURE says: no model saw the photos,
+            # and `approve` is a trade about outages, not about unseen media.
+            logger.warning("moderation: draft media could not be screened: %s", exc)
+            result = _draft_fallback("hold", reason_code=REASON_SCREENING_UNAVAILABLE)
+            screening_failed = True
+            _metrics.record_draft_screen(target_type, _metrics.OUTCOME_UNAVAILABLE)
+            _metrics.record_screen_failure(target_type, exc.error_class)
         else:
             _metrics.record_draft_screen(target_type, result.decision)
 
