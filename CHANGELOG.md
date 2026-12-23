@@ -6,61 +6,63 @@
 
 - **A draft sent with both inline `images` and `media` refs was screened on the
   inline images only**: the refs were neither requested nor reported as skipped,
-  so it could be allowed with photos nobody saw. Both are screened now, and a ref
-  that yields no usable photo makes an approval `needs_review`.
+  so it could be allowed with photos nobody saw. Both are screened now, and a
+  ref that yields no usable photo makes an approval `needs_review`.
   `MAX_MEDIA_PER_CASE` covers both together: inline images first, then refs in
   order. Refs past the limit are still neither screened nor reported. This lifts
   the known limit listed under 0.10.2.
 - **A broken CDN response no longer raises out of the screening** under
-  `"data_b64"`: a truncated chunked body or a malformed status line now counts as
-  `unreachable`, like a timeout. This applies to drafts with refs and to
+  `"data_b64"`: a truncated chunked body or a malformed status line now counts
+  as `unreachable`, like a timeout. This applies to drafts with refs and to
   listings.
 - **A photo cut off mid-download is no longer screened as if complete** under
   `"data_b64"`: a body shorter than its `Content-Length` counts as
   `unreachable` too.
-- A verdict's `media_refs` evidence no longer cites a ref that was skipped.
+- A verdict's `media_refs` evidence no longer cites a ref that was skipped, so
+  the verdict no longer claims that ref with the CDN either.
 
 ### Upgrade notes
 
 For content that carries both inline images and refs:
 
-- **One extra paid call under `"url"`:** the provider downloads the refs itself,
-  and one it cannot fetch fails the whole request, inline photos included. When a
-  request with both kinds fails for any reason, it is sent once more with the
-  inline images only, and the refs count as skipped (`unreachable`): a rejection
-  stands, an approval becomes `needs_review`. `ON_SCREENING_FAILURE` applies only
-  when that second request fails too. A passing provider error triggers it as
-  well, so under `hold` a brief outage can now leave a `needs_review` verdict and
-  a queue row where a draft wrote nothing before. For a listing this happens on
-  each attempt of the retry ladder. A media origin the provider can reach avoids
-  the extra call for dead links; `"data_b64"` avoids it altogether.
+- **One extra paid call, on both transports:** one ref the provider cannot fetch
+  (`"url"`) or whose bytes it refuses (`"data_b64"`) fails the whole request,
+  inline photos included. When a request with both kinds fails for any reason,
+  it is sent once more with the inline images only, and the refs count as
+  skipped (`unreachable`): a rejection stands, an approval becomes
+  `needs_review`. `ON_SCREENING_FAILURE` applies only when that second request
+  fails too. A passing provider error triggers it as well, so under `hold` a
+  brief outage can now leave a `needs_review` verdict and a queue row where a
+  draft wrote nothing before. For a listing this happens on each attempt of the
+  retry ladder. Content with refs only is not asked twice: there is nothing to
+  fall back to, and `ON_SCREENING_FAILURE` decides as before.
   `moderation_screen_failed_total` still counts the failed first request, once,
   and the verdict's `usage` is the sum of both answers.
-- **Payload size under `"data_b64"`:** inline images and fetched refs add up. The
-  maximum is `MAX_INLINE_IMAGE_BYTES` + (`MAX_MEDIA_PER_CASE` - 1) x
+- **Payload size under `"data_b64"`:** inline images and fetched refs add up.
+  The maximum is `MAX_INLINE_IMAGE_BYTES` + (`MAX_MEDIA_PER_CASE` - 1) x
   `MEDIA_FETCH_MAX_BYTES`: 23 MB decoded with the defaults, about 31 MB as
   base64. Check it against the limits of the comm transport and the provider.
 - **Latency:** such a request made no CDN calls before. It now makes up to
-  `MAX_MEDIA_PER_CASE` - 1 serial `cdn.describe` calls, and under `"data_b64"` as
-  many fetches, before the model call. `MEDIA_FETCH_TIMEOUT_SECONDS` applies to
-  each socket operation, not to a whole fetch. Under `"url"` the second request
-  has its own `SCREEN_TIMEOUT_SECONDS`, so the model calls can take twice that.
-  Callers' `screen_draft` timeouts must allow for it.
+  `MAX_MEDIA_PER_CASE` - 1 serial `cdn.describe` calls, and under `"data_b64"`
+  as many fetches, before the model call. `MEDIA_FETCH_TIMEOUT_SECONDS` applies
+  to each socket operation, not to a whole fetch. On both transports the second
+  request has its own `SCREEN_TIMEOUT_SECONDS`, so the model calls can take
+  twice that. Callers' `screen_draft` timeouts must allow for it.
 - **Not only drafts:** any content with `inline_images` in its `extra` is
   affected, including a listing whose `content_function` returns that
   (undocumented) key. One dead ref beside an inline image gives `needs_review`
   there too.
-- **The same photo sent twice:** a client that sends a photo inline together with
-  its ref before the upload has settled gets `needs_review` /
+- **The same photo sent twice:** a client that sends a photo inline together
+  with its ref before the upload has settled gets `needs_review` /
   `media_unavailable` and a persisted draft case, although the model saw the
   photo. Send one or the other.
 
 ### Known limits
 
 - With `ON_SCREENING_FAILURE = "approve"`, a failed request approves, including
-  when the provider could not obtain media by link for content that has refs
-  only. Hosts where photos must be screened should keep `"hold"` (and
-  `ON_MEDIA_UNAVAILABLE = "dlq"`).
+  when the provider could not obtain media by link, or refused its bytes, for
+  content that has refs only. Hosts where photos must be screened should keep
+  `"hold"` (and `ON_MEDIA_UNAVAILABLE = "dlq"`).
 
 ## [0.10.2] — 2026-12-23
 

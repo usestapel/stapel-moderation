@@ -125,7 +125,7 @@ class MediaUnresolvable(Exception):
 #: ``configuration`` — it resolved to a relative URL and no origin is set;
 #: ``gone`` — ``cdn.describe`` does not know the ref, or it has no variant;
 #: ``unreachable`` — the CDN or the bytes could not be reached right now, or the
-#: request that carried the ref as a URL failed, whatever the reason;
+#: request that carried the ref failed, whatever the reason;
 #: ``unsupported`` — the bytes arrived and are not an accepted image type.
 MEDIA_CAUSE_CONFIGURATION = "configuration"
 MEDIA_CAUSE_GONE = "gone"
@@ -392,7 +392,8 @@ def _media_images(
 
     ``failures``, when given, is filled with ``{ref: cause}`` for every ref
     that produced no image (see :data:`MEDIA_CAUSES`). ``sent_refs``, when given,
-    collects the refs handed over as a URL for the provider to fetch.
+    collects the ref of every image that did not come inline, one entry per
+    image, by URL or by bytes. Inline images always come first in the result.
     """
     import base64
 
@@ -486,6 +487,8 @@ def _media_images(
         images.append(
             {"data_b64": base64.b64encode(body).decode("ascii"), "mime": mime}
         )
+        if sent_refs is not None:
+            sent_refs.append(str(ref))
     return images
 
 
@@ -539,9 +542,9 @@ def run_llm(case, content, *, reports=()) -> ScreeningResult:
     Raises :class:`ScreeningUnavailable` on all three failure shapes. The
     prompt cache is disabled by the agent for schema and image requests, so
     every call here is paid in full — which is why ``MAX_MEDIA_PER_CASE`` and
-    ``policy["media"]`` exist. A failed request that carried refs by URL beside
-    inline images is asked once more without the refs, which then count as
-    skipped.
+    ``policy["media"]`` exist. A failed request that carried refs beside inline
+    images, on either transport, is asked once more without the refs, which then
+    count as skipped.
     """
     from . import metrics, prompts
     from .conf import moderation_settings
@@ -610,13 +613,14 @@ def run_llm(case, content, *, reports=()) -> ScreeningResult:
     try:
         envelope, result, decision, confidence = _ask(payload, usage)
     except ScreeningUnavailable as exc:
-        by_value = [image for image in payload.get("images") or () if "url" not in image]
-        if not (by_value and sent_refs):
+        images = payload.get("images") or []
+        inline = images[: len(images) - len(sent_refs)]
+        if not (inline and sent_refs):
             raise
-        # The provider downloads the refs itself, and one it cannot reach fails
-        # the whole request, inline photos included. No failure says reliably
-        # that this was why, so any of them earns one attempt without the refs:
-        # a dead link must not decide what happens to a photo we hold.
+        # One ref the provider cannot fetch, or whose bytes it refuses, fails the
+        # whole request, inline photos included. No failure says reliably that
+        # this was why, so any of them earns one attempt without the refs: a ref
+        # must not decide what happens to a photo the caller handed over.
         logger.warning(
             "moderation: case %s failed with %s ref(s) beside inline images (%s) — "
             "asking once more without the refs",
@@ -627,7 +631,7 @@ def run_llm(case, content, *, reports=()) -> ScreeningResult:
         dropped = sent_refs
         failures.update(dict.fromkeys(dropped, MEDIA_CAUSE_UNREACHABLE))
         envelope, result, decision, confidence = _ask(
-            {**payload, "images": by_value}, usage
+            {**payload, "images": inline}, usage
         )
         # A rescued failure is still a failure of the provider. One that is not
         # rescued is counted by the caller, like any other.
@@ -661,7 +665,9 @@ def run_llm(case, content, *, reports=()) -> ScreeningResult:
         reason_code=reason_code,
         rationale=rationale[:500],
         confidence=confidence,
-        # The prompt names every ref; a verdict may only cite what was seen.
+        # The prompt names every ref, so the model can cite one it was not shown.
+        # Those known to be skipped are dropped; a ref past MAX_MEDIA_PER_CASE is
+        # not recorded as skipped and can still be cited.
         media_flags=tuple(
             flag for flag in result.get("media_flags") or () if str(flag) not in failures
         ),

@@ -628,11 +628,29 @@ APPROVES = {"decision": "approved", "reason_code": "", "rationale": "Fine.", "co
 REJECTS = {"decision": "rejected", "reason_code": "adult", "rationale": "Adult.", "confidence": 0.95}
 FAILS = {"status": "failure", "reason": "could not download image"}
 POLICIES = ["hold", "approve", "reject"]
+TRANSPORTS = ["url", "data_b64"]
+JPEG = b"\xff\xd8\xff\xe0" + b"x" * 16
+
+
+def _ref_image(transport):
+    """What the ref becomes in the request."""
+    import base64
+
+    if transport == "url":
+        return REF_IMAGE
+    return {"data_b64": base64.b64encode(JPEG).decode("ascii"), "mime": "image/jpeg"}
+
+
+@pytest.fixture
+def ref_bytes(monkeypatch):
+    from stapel_moderation import screening
+
+    monkeypatch.setattr(screening, "_fetch_image", lambda url: (JPEG, "image/jpeg"))
 
 
 def _provider(monkeypatch, llm_double, inline_answer, *, with_refs=FAILS):
-    """A provider that cannot fetch any URL and refuses a whole request over it.
-    ``inline_answer`` is what it says without URLs; ``None`` fails that too.
+    """A provider that refuses a whole request over the ref's image, by URL or by
+    bytes. ``inline_answer`` is what it says without it; ``None`` fails that too.
     ``with_refs`` is the failure itself: an envelope, or an exception to raise."""
     from stapel_core import comm
 
@@ -640,7 +658,8 @@ def _provider(monkeypatch, llm_double, inline_answer, *, with_refs=FAILS):
 
     def _call(name, payload, **kwargs):
         if name == "llm.complete":
-            dead = any("url" in image for image in payload.get("images") or ())
+            refs = [_ref_image(transport) for transport in TRANSPORTS]
+            dead = any(image in refs for image in payload.get("images") or ())
             ok = {"status": "ok", "result": inline_answer, "usage": {"input_tokens": 10}}
             if dead and isinstance(with_refs, Exception):
                 llm_double["calls"].append(payload)
@@ -652,15 +671,16 @@ def _provider(monkeypatch, llm_double, inline_answer, *, with_refs=FAILS):
     monkeypatch.setattr(comm, "call", _call)
 
 
+@pytest.mark.parametrize("transport", TRANSPORTS)
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize(
     ("answer", "decision", "reason"),
     [(REJECTS, "rejected", "adult"), (APPROVES, "needs_review", "media_unavailable")],
     ids=["violating", "clean"],
 )
-def test_a_ref_the_provider_cannot_fetch_does_not_hide_the_inline_photo(
+def test_a_ref_that_fails_the_request_does_not_hide_the_inline_photo(
     content_double, cdn_double, llm_double, settings, monkeypatch, author_user,
-    policy, answer, decision, reason,
+    ref_bytes, transport, policy, answer, decision, reason,
 ):
     """The inline photo is judged on its own, whatever the failure policy."""
     from stapel_moderation.models import Case, CaseEvent, CaseEventKind
@@ -669,17 +689,25 @@ def test_a_ref_the_provider_cannot_fetch_does_not_hide_the_inline_photo(
 
     entries, result = _both_doors(
         settings, author_user, inline=1, media=["product/802d669"],
-        ON_SCREENING_FAILURE=policy,
+        ON_SCREENING_FAILURE=policy, MEDIA_TRANSPORT=transport,
     )
 
     assert (result.allowed, result.decision, result.reason_code) == (False, decision, reason)
-    assert [c["images"] for c in llm_double["calls"]] == [[*entries, REF_IMAGE], entries]
+    assert [c["images"] for c in llm_double["calls"]] == [
+        [*entries, _ref_image(transport)], entries,
+    ]
     row = CaseEvent.objects.get(
         case=Case.objects.get(pk=result.case_id), kind=CaseEventKind.VERDICT
     )
     assert row.payload["skipped_media"] == {"product/802d669": "unreachable"}
 
 
+@pytest.mark.parametrize("transport", TRANSPORTS)
+@pytest.mark.parametrize(
+    ("inline", "calls"),
+    [(1, 2), (0, 1)],
+    ids=["one retry, never a loop", "refs only, nothing to fall back to"],
+)
 @pytest.mark.parametrize(
     ("policy", "allowed", "decision", "has_case"),
     [
@@ -688,18 +716,18 @@ def test_a_ref_the_provider_cannot_fetch_does_not_hide_the_inline_photo(
         ("reject", False, "rejected", True),
     ],
 )
-def test_a_failed_inline_only_retry_leaves_the_policy_to_decide(
+def test_with_no_inline_answer_the_policy_decides(
     content_double, cdn_double, llm_double, settings, monkeypatch, author_user,
-    policy, allowed, decision, has_case,
+    ref_bytes, transport, inline, calls, policy, allowed, decision, has_case,
 ):
     _provider(monkeypatch, llm_double, None)
 
     _entries, result = _both_doors(
-        settings, author_user, inline=1, media=["product/802d669"],
-        ON_SCREENING_FAILURE=policy,
+        settings, author_user, inline=inline, media=["product/802d669"],
+        ON_SCREENING_FAILURE=policy, MEDIA_TRANSPORT=transport,
     )
 
-    assert len(llm_double["calls"]) == 2, "one retry, never a loop"
+    assert len(llm_double["calls"]) == calls
     assert (result.allowed, result.decision) == (allowed, decision)
     assert result.reason_code == "screening_unavailable"
     assert bool(result.case_id) is has_case
@@ -805,31 +833,57 @@ def test_evidence_never_cites_a_photo_nobody_saw(
     assert verdict.evidence["media_refs"] == ["image 1"]
 
 
-@pytest.mark.parametrize(
-    ("inline", "media", "transport"),
-    [
-        (0, ["product/802d669"], "url"),
-        (1, [], "url"),
-        (1, ["product/802d669"], "data_b64"),
-    ],
-    ids=["refs-only", "inline-only", "data_b64"],
-)
-def test_nothing_else_is_asked_twice(
-    content_double, cdn_double, llm_double, settings, monkeypatch, author_user,
-    inline, media, transport,
+def test_inline_images_alone_are_not_asked_twice(
+    content_double, cdn_double, llm_double, settings, monkeypatch, author_user
 ):
-    from stapel_moderation import screening
-
-    monkeypatch.setattr(screening, "_fetch_image", lambda url: (JPEG, "image/jpeg"))
     _provider(monkeypatch, llm_double, None)
 
-    _both_doors(
-        settings, author_user, inline=inline, media=media, MEDIA_TRANSPORT=transport
-    )
+    _both_doors(settings, author_user, inline=1, media=[])
 
     assert len(llm_double["calls"]) == 1
 
 
+@pytest.mark.parametrize("broken_first", [True, False])
+def test_the_retry_keeps_every_inline_image_whatever_was_skipped_before(
+    content_double, cdn_double, llm_double, settings, monkeypatch, author_user,
+    broken_first,
+):
+    """A ref skipped before sending took no place in the request."""
+    from stapel_moderation import screening
+    from stapel_moderation.models import Case, CaseEvent, CaseEventKind
+
+    snapshot = cdn_double["snapshots"]["product/802d669"]
+    cdn_double["snapshots"]["product/broken"] = {
+        **snapshot,
+        "ref": "product/broken",
+        "variants": [{**snapshot["variants"][0], "url": "/media/cdn/broken.webp"}],
+    }
+    monkeypatch.setattr(
+        screening,
+        "_fetch_image",
+        lambda url: (b"<html>" if "broken" in url else JPEG, "image/jpeg"),
+    )
+    _provider(monkeypatch, llm_double, REJECTS)
+
+    media = ["product/broken", "product/802d669"]
+    entries, result = _both_doors(
+        settings, author_user, inline=2, media=media if broken_first else media[::-1],
+        MEDIA_TRANSPORT="data_b64",
+    )
+
+    assert [c["images"] for c in llm_double["calls"]] == [
+        [*entries, _ref_image("data_b64")], entries,
+    ]
+    row = CaseEvent.objects.get(
+        case=Case.objects.get(pk=result.case_id), kind=CaseEventKind.VERDICT
+    )
+    assert row.payload["skipped_media"] == {
+        "product/broken": "unsupported",
+        "product/802d669": "unreachable",
+    }
+
+
+@pytest.mark.parametrize("transport", TRANSPORTS)
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize(
     ("answer", "decision", "state"),
@@ -838,7 +892,7 @@ def test_nothing_else_is_asked_twice(
 )
 def test_a_listing_with_inline_images_takes_the_same_path(
     content_double, llm_double, cdn_double, settings, monkeypatch,
-    policy, answer, decision, state,
+    ref_bytes, transport, policy, answer, decision, state,
 ):
     """A ``content_function`` may hand over ``inline_images`` of its own."""
     from stapel_core.comm import mutate_and_emit
@@ -846,6 +900,7 @@ def test_a_listing_with_inline_images_takes_the_same_path(
     settings.STAPEL_MODERATION = {
         "MEDIA_BASE_URL": "https://cdn.example.test",
         "ON_SCREENING_FAILURE": policy,
+        "MEDIA_TRANSPORT": transport,
     }
     entry = {"data_b64": _blob(), "mime": "image/jpeg"}
     monkeypatch.setattr(
@@ -865,12 +920,11 @@ def test_a_listing_with_inline_images_takes_the_same_path(
         services.start_screening(case, emit_event=emit_event)
 
     case.refresh_from_db()
-    assert [c["images"] for c in llm_double["calls"]] == [[entry, REF_IMAGE], [entry]]
+    assert [c["images"] for c in llm_double["calls"]] == [
+        [entry, _ref_image(transport)], [entry],
+    ]
     assert case.screen_attempts == 1
     assert (case.state, case.last_verdict.decision) == (state, decision)
-
-
-JPEG = b"\xff\xd8\xff\xe0" + b"x" * 16
 
 
 def test_both_doors_over_data_b64_send_only_bytes(

@@ -170,8 +170,9 @@ exception: when the bytes arrived but are no supported image type,
 A draft that carries both inline `images` and `media` refs is screened on both.
 `MAX_MEDIA_PER_CASE` covers them together: inline images fill it first, then
 refs in order.
-If a request that carries refs by URL beside inline images fails, it is sent
-once more with the inline images only, and those refs count as skipped.
+If a request that carries refs beside inline images fails, on either transport,
+it is sent once more with the inline images only, and those refs count as
+skipped.
 
 ## The switches that ship closed
 
