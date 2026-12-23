@@ -55,8 +55,6 @@
 ### Known limits
 
 - Media refs beyond `MAX_MEDIA_PER_CASE` are not screened.
-- A draft sent with both inline `images` and `media` refs is screened on the
-  inline images only.
 - For animated images only the first frame of the screened variant is seen.
 
 ## [0.10.1] — 2026-12-16
