@@ -206,6 +206,10 @@ exception: when the bytes arrived but are no supported image type,
 `ON_SCREENING_FAILURE = "reject"` still rejects. Refs beyond
 `MAX_MEDIA_PER_CASE` are still not screened.
 
+A draft that carries both inline `images` and `media` refs is screened on both.
+`MAX_MEDIA_PER_CASE` covers them together: inline images fill it first, then
+refs in order.
+
 ## The switches that ship closed
 
 Every setting that trades safety for availability is off by default, and the

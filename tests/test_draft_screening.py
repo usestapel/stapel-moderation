@@ -556,6 +556,73 @@ def test_cdn_refs_still_work_for_a_draft_that_has_them(
     ]
 
 
+# ── Both doors in one request ────────────────────────────────────────
+
+
+REF_IMAGE = {"url": "https://cdn.example.test/media/cdn/product/802d669/1080w.webp"}
+
+
+def _both_doors(settings, author_user, *, inline, media, **conf):
+    """Screen one draft that carries inline bytes AND refs; returns the inline
+    entries beside the answer."""
+    settings.STAPEL_MODERATION = {"MEDIA_BASE_URL": "https://cdn.example.test", **conf}
+    entries = [{"data_b64": _blob(32 + n), "mime": "image/jpeg"} for n in range(inline)]
+    result = services.screen_draft(
+        target_type="listing",
+        content=_draft(media=media),
+        subject_user_id=author_user.pk,
+        images=entries,
+    )
+    return entries, result
+
+
+def test_a_draft_with_both_inline_images_and_refs_is_screened_on_both(
+    content_double, cdn_double, llm_double, settings, author_user
+):
+    entries, result = _both_doors(
+        settings, author_user, inline=1, media=["product/802d669"]
+    )
+
+    assert [c["ref"] for c in cdn_double["calls"]] == ["product/802d669"]
+    assert llm_double["calls"][0]["images"] == [*entries, REF_IMAGE]
+    assert result.allowed is True
+
+
+def test_an_unusable_ref_beside_a_usable_inline_image_is_not_allowed(
+    content_double, cdn_double, llm_double, settings, author_user
+):
+    entries, result = _both_doors(
+        settings, author_user, inline=1, media=["product/never-uploaded"]
+    )
+
+    assert [c["ref"] for c in cdn_double["calls"]] == ["product/never-uploaded"]
+    assert llm_double["calls"][0]["images"] == entries
+    assert result.allowed is False
+    assert result.decision == "needs_review"
+    assert result.reason_code == "media_unavailable"
+    assert "product/never-uploaded (gone)" in result.rationale
+
+
+@pytest.mark.parametrize(
+    ("inline", "described"),
+    [(1, ["product/802d669", "product/second"]), (2, ["product/802d669"]), (3, [])],
+)
+def test_inline_images_fill_the_limit_before_refs(
+    content_double, cdn_double, llm_double, settings, author_user, inline, described
+):
+    """``MAX_MEDIA_PER_CASE`` covers both doors together: inline first, then the
+    refs in their own order. Refs past the limit are not requested."""
+    cdn_double["snapshots"]["product/second"] = cdn_double["snapshots"]["product/802d669"]
+
+    entries, _result = _both_doors(
+        settings, author_user, inline=inline,
+        media=["product/802d669", "product/second"], MAX_MEDIA_PER_CASE=3,
+    )
+
+    assert [c["ref"] for c in cdn_double["calls"]] == described
+    assert llm_double["calls"][0]["images"] == [*entries, *[REF_IMAGE] * len(described)]
+
+
 def test_the_comm_function_carries_inline_images(
     content_double, llm_double, hostile_cdn, author_user
 ):

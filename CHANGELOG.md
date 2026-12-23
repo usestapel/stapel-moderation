@@ -1,5 +1,16 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- **A draft sent with both inline `images` and `media` refs was screened on the
+  inline images only**: the refs were neither requested nor reported as skipped,
+  so it could be allowed with photos nobody saw. Both are screened now, and a ref
+  that yields no usable photo makes an approval `needs_review`.
+  `MAX_MEDIA_PER_CASE` covers both together: inline images first, then refs in
+  order. Refs past the limit are still neither screened nor reported.
+
 ## [0.10.2] — 2026-12-23
 
 ### Fixed

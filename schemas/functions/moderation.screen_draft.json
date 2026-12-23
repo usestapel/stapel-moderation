@@ -28,7 +28,7 @@
       "items": {
         "type": "string"
       },
-      "description": "CDN media refs (\"<type>/<hash>\"), resolved through cdn.describe and bounded by MAX_MEDIA_PER_CASE."
+      "description": "CDN media refs (\"<type>/<hash>\"), resolved through cdn.describe. Screened together with \"images\" when both are sent; MAX_MEDIA_PER_CASE covers both, inline images first, then refs in order, and refs past it are not screened."
     },
     "author_id": {
       "type": "string",

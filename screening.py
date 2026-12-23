@@ -363,13 +363,16 @@ def _media_images(content, failures: Optional[dict] = None) -> list:
         the provider cannot reach the fleet inbound, which behind a proxy or
         on a private network is the ordinary case rather than the exotic one.
 
-    Before either of them: ``content.extra["inline_images"]`` short-circuits
-    the whole function. Those are bytes a caller HANDED us — a draft holds
-    photos before any upload has settled into a ref, so there is nothing for
-    ``cdn.describe`` to resolve and nothing to fetch. They arrive already
+    Before either of them come ``content.extra["inline_images"]``. Those are
+    bytes a caller HANDED us — a draft holds photos before any upload has
+    settled into a ref, so there is nothing for ``cdn.describe`` to resolve and
+    nothing to fetch. They arrive already
     validated and bounded (``services._normalize_inline_images``) and go to
     the model as they are, except that a recognised signature corrects a wrong
     ``mime``; an unsupported or unrecognised image is not withheld here.
+
+    ``MAX_MEDIA_PER_CASE`` covers both kinds together. Inline images fill it
+    first, since nobody has seen them yet; refs take what is left, in order.
 
     Every branch that cannot produce a usable image LOGS and continues. A
     silent drop is what let a live stand screen text only for its entire
@@ -385,15 +388,14 @@ def _media_images(content, failures: Optional[dict] = None) -> list:
     from .conf import moderation_settings
 
     inline = list((content.extra or {}).get("inline_images") or ())
-    if inline:
-        return [_inline_image(entry) for entry in inline]
+    images = [_inline_image(entry) for entry in inline]
 
-    refs = list(content.media or ())[: int(moderation_settings.MAX_MEDIA_PER_CASE)]
+    room = max(0, int(moderation_settings.MAX_MEDIA_PER_CASE) - len(images))
+    refs = list(content.media or ())[:room]
     if not refs:
-        return []
+        return images
     tier = int(moderation_settings.MEDIA_SCREEN_TIER)
     transport = str(moderation_settings.MEDIA_TRANSPORT or "url").lower()
-    images = []
     for ref in refs:
 
         def _note(cause, ref=ref):

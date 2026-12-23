@@ -276,11 +276,14 @@ synchronous entrance (0.5.0) — a refusal before publication, persisted as a
 `Case` of origin `draft` so it is appealable; an approval persists nothing. Its
 photos arrive by either door: `media` (CDN refs, resolved through
 `cdn.describe`) or `images` (`{data_b64, mime}` bytes handed straight to the
-model, a wrong `mime` corrected when the signature is known, for a draft whose upload has not settled into a ref yet). The inline
-door refuses rather than trims — over `MAX_MEDIA_PER_CASE` or
+model, a wrong `mime` corrected when the signature is known, for a draft whose
+upload has not settled into a ref yet). The inline door refuses rather than trims — over `MAX_MEDIA_PER_CASE` or
 `MAX_INLINE_IMAGE_BYTES`, on a non-`image/*` mime, or on bytes that are not
 base64, the call raises `InvalidDraftImage` instead of quietly screening some
 of the photos and answering about all of them.
+A draft that carries both inline `images` and `media` refs is screened on both.
+`MAX_MEDIA_PER_CASE` covers them together: inline images fill it first, then
+refs in order. Refs past the limit are not screened and not reported as skipped.
 
 **Calls**: each policy's `content_function`, `llm.complete`, `cdn.describe`,
 `request_notification`, `blacklist_user`/`unblacklist_user`. There is not one
