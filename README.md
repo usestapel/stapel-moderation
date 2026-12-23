@@ -179,7 +179,8 @@ Two properties make it a moderation decision rather than a convenience:
 A screener that could not answer never returns `allowed=True`: unavailability
 goes through the same `ON_SCREENING_FAILURE` / `ON_SCREENING_UNAVAILABLE`
 switches as the asynchronous path, and under the shipped `"hold"` the caller
-is told the draft could not be cleared.
+is told the draft could not be cleared. A draft whose `media` refs yield no
+usable photo raises `MediaUnresolvable` instead of answering.
 
 ## Screening a photo, not just the text around it
 

@@ -380,25 +380,58 @@ def test_a_mislabelled_inline_image_is_sent_as_what_it_is(
     assert llm_double["calls"][0]["images"] == [{"data_b64": blob, "mime": "image/webp"}]
 
 
-@pytest.mark.parametrize("policy", ["hold", "approve"])
-def test_a_draft_whose_photos_cannot_be_shown_is_held_not_raised(
-    content_double, cdn_double, llm_double, settings, author_user, policy
+@pytest.mark.parametrize(
+    "body",
+    [b"\x00\x00\x00\x18ftypheic" + b"x" * 80, b"not an image at all" * 4],
+    ids=["heic", "unknown"],
+)
+def test_an_unsupported_inline_image_keeps_the_callers_label(
+    content_double, llm_double, hostile_cdn, author_user, body
 ):
-    """No model saw the photos, so ``ON_SCREENING_FAILURE`` cannot clear them."""
-    settings.STAPEL_MODERATION = {
-        "MEDIA_BASE_URL": "https://cdn.example.test",
-        "ON_SCREENING_FAILURE": policy,
-    }
+    import base64
 
-    result = services.screen_draft(
+    entry = {"data_b64": base64.b64encode(body).decode("ascii"), "mime": "image/jpeg"}
+
+    services.screen_draft(
         target_type="listing",
-        content=_draft(media=["product/never-uploaded"]),
+        content=_draft(),
         subject_user_id=author_user.pk,
+        images=[entry],
     )
 
-    assert result.allowed is False
-    assert result.reason_code == "screening_unavailable"
-    assert result.case_id is None
+    assert llm_double["calls"][0]["images"] == [entry]
+
+
+@pytest.mark.parametrize(
+    "data_b64",
+    ["data:image/png;base64,iVBORw0KGgo=", "UklG\nRhoA\nAABX", "abcde", ""],
+    ids=["data-uri", "wrapped", "bad-padding", "empty"],
+)
+def test_undecodable_inline_bytes_never_break_the_screener(data_b64):
+    """A host ``content_function`` can fill ``inline_images`` past validation."""
+    from stapel_moderation.screening import _media_images
+
+    entry = {"data_b64": data_b64, "mime": "image/jpeg"}
+    content = services.TargetContent(text="x", extra={"inline_images": (entry,)})
+
+    assert _media_images(content) == [entry]
+
+
+@pytest.mark.parametrize("ref", ["product/never-uploaded", "product/802d669"])
+def test_a_draft_with_no_usable_photo_raises(
+    content_double, cdn_double, llm_double, settings, monkeypatch, ref
+):
+    """An unknown ref and a ref whose bytes are no image end the same way."""
+    from stapel_moderation import screening
+
+    settings.STAPEL_MODERATION = {
+        "MEDIA_TRANSPORT": "data_b64",
+        "MEDIA_BASE_URL": "https://cdn.internal.test",
+    }
+    monkeypatch.setattr(screening, "_fetch_image", lambda url: (b"<html>", "text/html"))
+
+    with pytest.raises(screening.MediaUnresolvable):
+        services.screen_draft(target_type="listing", content=_draft(media=[ref]))
     assert llm_double["calls"] == []
 
 

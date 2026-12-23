@@ -276,11 +276,12 @@ synchronous entrance (0.5.0) — a refusal before publication, persisted as a
 `Case` of origin `draft` so it is appealable; an approval persists nothing. Its
 photos arrive by either door: `media` (CDN refs, resolved through
 `cdn.describe`) or `images` (`{data_b64, mime}` bytes handed straight to the
-model, for a draft whose upload has not settled into a ref yet). The inline
+model, a wrong `mime` corrected when the signature is known, for a draft whose upload has not settled into a ref yet). The inline
 door refuses rather than trims — over `MAX_MEDIA_PER_CASE` or
 `MAX_INLINE_IMAGE_BYTES`, on a non-`image/*` mime, or on bytes that are not
 base64, the call raises `InvalidDraftImage` instead of quietly screening some
-of the photos and answering about all of them.
+of the photos and answering about all of them. When `media` refs are given and
+none yields a usable photo, it raises `MediaUnresolvable`.
 
 **Calls**: each policy's `content_function`, `llm.complete`, `cdn.describe`,
 `request_notification`, `blacklist_user`/`unblacklist_user`. There is not one
@@ -341,9 +342,11 @@ No migration. On a host that runs the CDN:
   it must be reachable from outside the fleet; under `"data_b64"` this process
   fetches the bytes itself (bounded by `MEDIA_FETCH_MAX_BYTES` and
   `MEDIA_FETCH_TIMEOUT_SECONDS`) and the origin may be internal — which is the
-  configuration for an auth-gated or non-public CDN. Inlined bytes are labelled
-  by their own signature, and anything but jpeg, png, gif or webp is not sent
-  (`media_cause: "unsupported"`). With no origin set, a
+  configuration for an auth-gated or non-public CDN. Fetched bytes are labelled
+  by their own signature, and anything but jpeg, png, gif or webp is skipped
+  (cause `unsupported`): named in `skipped_media` on the `verdict` audit row, or
+  parked under `ON_MEDIA_UNAVAILABLE` when no photo is left. Caller-supplied
+  inline `images` are only relabelled, never withheld. With no origin set, a
   relative image is skipped and logged, and `W007` names it at boot: a
   deployment that drops every photo from every screening is indistinguishable
   at runtime from one that screens them, which is how one stand ran its whole

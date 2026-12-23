@@ -7,17 +7,22 @@
 - **With `MEDIA_TRANSPORT = "data_b64"` the image type sent to the model was
   taken from the original upload instead of the bytes sent**, so a jpeg with a
   webp variant was refused by the provider, retried three times and
-  dead-lettered. The type now comes from the signature of the bytes. Bytes that
-  are not jpeg, png, gif or webp are not sent: the case is parked after one
-  attempt as `MediaUnavailable`, with `media_cause: "unsupported"` in the audit
-  row. Inline draft images with a recognised signature are relabelled the same
-  way.
-- An `llm.complete` failure that carries `failure_class: "input"` (the provider
-  refused the request itself) applies `ON_SCREENING_FAILURE` after one attempt
-  instead of three. Failures without that field are retried as before.
-- `screen_draft` answers `allowed=False` / `screening_unavailable` when none of
-  a draft's media refs can be shown to the model, instead of raising
-  `MediaUnresolvable` at the caller.
+  dead-lettered. The type now comes from the signature of the fetched bytes.
+- Fetched media that is not jpeg, png, gif or webp is no longer sent. **Two
+  outcomes change for such targets under `"data_b64"`**, which used to fail at
+  the provider and end under `ON_SCREENING_FAILURE`:
+  - when other photos are usable, the case can now reach a verdict on those and
+    the text. The `verdict` audit row names every skipped ref and its cause in
+    `skipped_media`. An approved draft persists nothing, so for it the skip is
+    only logged;
+  - when no photo is usable, `ON_MEDIA_UNAVAILABLE` governs: the case is parked
+    as `MediaUnavailable`, like any other unresolvable media, with
+    `media_cause: "unsupported"`. `screen_draft` raises `MediaUnresolvable`, as
+    it already did for refs that do not resolve.
+- Inline images supplied by the caller (`screen_draft(images=...)`) get their
+  `mime` corrected when the bytes are recognisably jpeg, png, gif or webp.
+  Anything else is still sent with the caller's `mime`, so an unsupported inline
+  image can still be refused by the provider.
 
 ## [0.10.1] — 2026-12-16
 

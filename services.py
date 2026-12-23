@@ -938,8 +938,13 @@ def record_verdict(
     evidence: Optional[dict] = None,
     model: str = "",
     usage: Optional[dict] = None,
+    skipped_media: Optional[dict] = None,
 ) -> Verdict:
-    """Append one verdict row. Never updates, never deletes."""
+    """Append one verdict row. Never updates, never deletes.
+
+    ``skipped_media`` (``{ref: cause}``) goes on the audit row, not into the
+    evidence: it names photos the verdict did NOT judge.
+    """
     if decision not in VerdictDecision.values:
         raise InvalidDecision(decision)
     verdict = Verdict.objects.create(
@@ -961,6 +966,7 @@ def record_verdict(
         decision=decision,
         source=source,
         reason_code=reason_code or "",
+        **({"skipped_media": dict(skipped_media)} if skipped_media else {}),
     )
     return verdict
 
@@ -978,6 +984,7 @@ def resolve_case(
     evidence: Optional[dict] = None,
     model: str = "",
     usage: Optional[dict] = None,
+    skipped_media: Optional[dict] = None,
     emit_event=None,
     emit_verdict_event: bool = True,
 ) -> Verdict:
@@ -1026,6 +1033,7 @@ def resolve_case(
             evidence=evidence,
             model=model,
             usage=usage,
+            skipped_media=skipped_media,
         )
 
         if decision in TERMINAL_DECISIONS:
@@ -1225,7 +1233,8 @@ def screen_draft(
     things.** ``content.media`` is a list of CDN refs, resolved through
     ``cdn.describe`` exactly as the asynchronous path resolves them — that is
     what a *published* listing has. ``images`` is a list of
-    ``{"data_b64", "mime"}`` entries that go to the model as they are, with no
+    ``{"data_b64", "mime"}`` entries that go to the model as they are (a wrong
+    ``mime`` is corrected when the bytes carry a known signature), with no
     ``cdn.describe``, no ``MEDIA_BASE_URL`` and no fetch — that is what a
     *draft* has, because at draft time the composer is holding raw bytes and
     no upload has settled into a ref yet. Blocking on one would mean the
@@ -1265,6 +1274,9 @@ def screen_draft(
     the shape of fail-open that published unscreened listings on the
     predecessor system for half an hour after its provider went down.
 
+    Raises :class:`~stapel_moderation.screening.MediaUnresolvable` when the
+    draft carries ``media`` refs and not one of them yields a usable photo.
+
     **A failure writes nothing down (0.7.0).** The ``hold`` answer to an
     unavailable screener no longer persists a case with a ``needs_review``
     verdict. The refusal that gets a case is a refusal somebody DECIDED —
@@ -1277,7 +1289,7 @@ def screen_draft(
     import uuid
 
     from .conf import moderation_settings
-    from .screening import MediaUnresolvable, ScreeningUnavailable, get_screener
+    from .screening import ScreeningUnavailable, get_screener
 
     policy = resolve_policy(target_type)
     target_key = f"{DRAFT_KEY_PREFIX}{uuid.uuid4().hex}"
@@ -1328,17 +1340,7 @@ def screen_draft(
             )
             screening_failed = True
             _metrics.record_draft_screen(target_type, _metrics.OUTCOME_UNAVAILABLE)
-            _metrics.record_screen_failure(
-                target_type, _metrics.ERROR_CLASS_SCREENING
-            )
-        except MediaUnresolvable as exc:
-            # Held whatever ON_SCREENING_FAILURE says: no model saw the photos,
-            # and `approve` is a trade about outages, not about unseen media.
-            logger.warning("moderation: draft media could not be screened: %s", exc)
-            result = _draft_fallback("hold", reason_code=REASON_SCREENING_UNAVAILABLE)
-            screening_failed = True
-            _metrics.record_draft_screen(target_type, _metrics.OUTCOME_UNAVAILABLE)
-            _metrics.record_screen_failure(target_type, exc.error_class)
+            _metrics.record_screen_failure(target_type, exc)
         else:
             _metrics.record_draft_screen(target_type, result.decision)
 
@@ -1394,6 +1396,7 @@ def screen_draft(
             evidence=result.evidence(content, excerpt_chars=excerpt_chars),
             model=result.model,
             usage=result.usage,
+            skipped_media=getattr(result, "skipped_media", None),
             emit_event=emit_event,
             # There is no published target to instruct — see resolve_case.
             emit_verdict_event=False,
