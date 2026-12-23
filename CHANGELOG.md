@@ -18,6 +18,7 @@
 - **A photo cut off mid-download is no longer screened as if complete** under
   `"data_b64"`: a body shorter than its `Content-Length` counts as
   `unreachable` too.
+- A verdict's `media_refs` evidence no longer cites a ref that was skipped.
 
 ### Upgrade notes
 
@@ -28,9 +29,13 @@ For content that carries both inline images and refs:
   request with both kinds fails for any reason, it is sent once more with the
   inline images only, and the refs count as skipped (`unreachable`): a rejection
   stands, an approval becomes `needs_review`. `ON_SCREENING_FAILURE` applies only
-  when that second request fails too. For a listing this happens on each attempt
-  of the retry ladder. A media origin the provider can reach, or `"data_b64"`,
-  avoids the extra call.
+  when that second request fails too. A passing provider error triggers it as
+  well, so under `hold` a brief outage can now leave a `needs_review` verdict and
+  a queue row where a draft wrote nothing before. For a listing this happens on
+  each attempt of the retry ladder. A media origin the provider can reach avoids
+  the extra call for dead links; `"data_b64"` avoids it altogether.
+  `moderation_screen_failed_total` still counts the failed first request, once,
+  and the verdict's `usage` is the sum of both answers.
 - **Payload size under `"data_b64"`:** inline images and fetched refs add up. The
   maximum is `MAX_INLINE_IMAGE_BYTES` + (`MAX_MEDIA_PER_CASE` - 1) x
   `MEDIA_FETCH_MAX_BYTES`: 23 MB decoded with the defaults, about 31 MB as
@@ -49,6 +54,13 @@ For content that carries both inline images and refs:
   its ref before the upload has settled gets `needs_review` /
   `media_unavailable` and a persisted draft case, although the model saw the
   photo. Send one or the other.
+
+### Known limits
+
+- With `ON_SCREENING_FAILURE = "approve"`, a failed request approves, including
+  when the provider could not obtain media by link for content that has refs
+  only. Hosts where photos must be screened should keep `"hold"` (and
+  `ON_MEDIA_UNAVAILABLE = "dlq"`).
 
 ## [0.10.2] — 2026-12-23
 

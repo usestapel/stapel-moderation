@@ -124,8 +124,8 @@ class MediaUnresolvable(Exception):
 #: Why one media ref produced no image.
 #: ``configuration`` — it resolved to a relative URL and no origin is set;
 #: ``gone`` — ``cdn.describe`` does not know the ref, or it has no variant;
-#: ``unreachable`` — the CDN or the bytes could not be reached right now, by us
-#: or by a provider given the URL;
+#: ``unreachable`` — the CDN or the bytes could not be reached right now, or the
+#: request that carried the ref as a URL failed, whatever the reason;
 #: ``unsupported`` — the bytes arrived and are not an accepted image type.
 MEDIA_CAUSE_CONFIGURATION = "configuration"
 MEDIA_CAUSE_GONE = "gone"
@@ -489,10 +489,11 @@ def _media_images(
     return images
 
 
-def _ask(payload: dict) -> tuple:
+def _ask(payload: dict, usage: dict) -> tuple:
     """One ``llm.complete`` call: ``(envelope, result, decision, confidence)``.
 
-    Raises :class:`ScreeningUnavailable` on all three failure shapes.
+    Raises :class:`ScreeningUnavailable` on all three failure shapes. What the
+    answer cost is added to ``usage`` first, so an unusable one is still billed.
     """
     from stapel_core.comm import CommError, call
 
@@ -512,6 +513,11 @@ def _ask(payload: dict) -> tuple:
     if not isinstance(envelope, dict) or envelope.get("status") != "ok":
         reason = (envelope or {}).get("reason") if isinstance(envelope, dict) else envelope
         raise ScreeningUnavailable(f"llm.complete returned failure: {reason!r}")
+
+    spent = envelope.get("usage")
+    for key, value in (spent if isinstance(spent, dict) else {}).items():
+        both = isinstance(value, (int, float)) and isinstance(usage.get(key), (int, float))
+        usage[key] = usage[key] + value if both else value
 
     # Level 3: the shape of the result.
     result = envelope.get("result")
@@ -537,7 +543,7 @@ def run_llm(case, content, *, reports=()) -> ScreeningResult:
     inline images is asked once more without the refs, which then count as
     skipped.
     """
-    from . import prompts
+    from . import metrics, prompts
     from .conf import moderation_settings
     from .registry import reasons_for_target, resolve_policy
 
@@ -599,8 +605,10 @@ def run_llm(case, content, *, reports=()) -> ScreeningResult:
             )
             raise MediaUnresolvable(refs, causes=failures)
 
+    usage: dict = {}
+    dropped: list = []
     try:
-        envelope, result, decision, confidence = _ask(payload)
+        envelope, result, decision, confidence = _ask(payload, usage)
     except ScreeningUnavailable as exc:
         by_value = [image for image in payload.get("images") or () if "url" not in image]
         if not (by_value and sent_refs):
@@ -616,8 +624,14 @@ def run_llm(case, content, *, reports=()) -> ScreeningResult:
             len(sent_refs),
             exc,
         )
-        failures.update(dict.fromkeys(sent_refs, MEDIA_CAUSE_UNREACHABLE))
-        envelope, result, decision, confidence = _ask({**payload, "images": by_value})
+        dropped = sent_refs
+        failures.update(dict.fromkeys(dropped, MEDIA_CAUSE_UNREACHABLE))
+        envelope, result, decision, confidence = _ask(
+            {**payload, "images": by_value}, usage
+        )
+        # A rescued failure is still a failure of the provider. One that is not
+        # rescued is counted by the caller, like any other.
+        metrics.record_screen_failure(case.target_type, exc)
 
     reason_code = str(result.get("reason_code") or "")
     floor = float(moderation_settings.LLM_CONFIDENCE_FLOOR or 0)
@@ -635,7 +649,10 @@ def run_llm(case, content, *, reports=()) -> ScreeningResult:
         if decision == VerdictDecision.APPROVED:
             decision = VerdictDecision.NEEDS_REVIEW
             reason_code = REASON_MEDIA_UNAVAILABLE
-        unseen = ", ".join(f"{ref} ({cause})" for ref, cause in failures.items())
+        unseen = ", ".join(
+            f"{ref} ({'the request carrying it failed' if ref in dropped else cause})"
+            for ref, cause in failures.items()
+        )
         rationale = f"{len(failures)} photo(s) not screened: {unseen}. {rationale}"
 
     return ScreeningResult(
@@ -644,12 +661,15 @@ def run_llm(case, content, *, reports=()) -> ScreeningResult:
         reason_code=reason_code,
         rationale=rationale[:500],
         confidence=confidence,
-        media_flags=tuple(result.get("media_flags") or ()),
+        # The prompt names every ref; a verdict may only cite what was seen.
+        media_flags=tuple(
+            flag for flag in result.get("media_flags") or () if str(flag) not in failures
+        ),
         # The prompt version rides along with the provider/size so a
         # verdict stays attributable after the prompt is rewritten.
         model=f"{envelope.get('model') or moderation_settings.LLM_MODEL}"
         f"@prompt{prompts.PROMPT_VERSION}",
-        usage=envelope.get("usage") or {},
+        usage=usage,
         skipped_media=failures,
     )
 

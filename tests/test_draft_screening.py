@@ -22,6 +22,7 @@ And the one that is not a property but a scar: a screener that could not
 answer never returns ``allowed=True``.
 """
 import pytest
+from stapel_core.comm import CommError
 
 from stapel_moderation import services
 from stapel_moderation.models import (
@@ -629,9 +630,10 @@ FAILS = {"status": "failure", "reason": "could not download image"}
 POLICIES = ["hold", "approve", "reject"]
 
 
-def _provider(monkeypatch, llm_double, inline_answer):
+def _provider(monkeypatch, llm_double, inline_answer, *, with_refs=FAILS):
     """A provider that cannot fetch any URL and refuses a whole request over it.
-    ``inline_answer`` is what it says without URLs; ``None`` fails that too."""
+    ``inline_answer`` is what it says without URLs; ``None`` fails that too.
+    ``with_refs`` is the failure itself: an envelope, or an exception to raise."""
     from stapel_core import comm
 
     real = comm.call
@@ -639,8 +641,12 @@ def _provider(monkeypatch, llm_double, inline_answer):
     def _call(name, payload, **kwargs):
         if name == "llm.complete":
             dead = any("url" in image for image in payload.get("images") or ())
-            ok = {"status": "ok", "result": inline_answer}
-            llm_double["envelope"] = FAILS if dead or inline_answer is None else ok
+            ok = {"status": "ok", "result": inline_answer, "usage": {"input_tokens": 10}}
+            if dead and isinstance(with_refs, Exception):
+                llm_double["calls"].append(payload)
+                raise with_refs
+            failed = with_refs if dead else FAILS
+            llm_double["envelope"] = failed if dead or inline_answer is None else ok
         return real(name, payload, **kwargs)
 
     monkeypatch.setattr(comm, "call", _call)
@@ -697,6 +703,106 @@ def test_a_failed_inline_only_retry_leaves_the_policy_to_decide(
     assert (result.allowed, result.decision) == (allowed, decision)
     assert result.reason_code == "screening_unavailable"
     assert bool(result.case_id) is has_case
+
+
+UNUSABLE = {
+    "status": "ok",
+    "result": {"decision": "maybe"},
+    "usage": {"input_tokens": 100, "output_tokens": 20},
+}
+
+
+@pytest.mark.parametrize(
+    ("with_refs", "usage"),
+    [
+        (CommError("connection reset"), {"input_tokens": 10}),
+        (UNUSABLE, {"input_tokens": 110, "output_tokens": 20}),
+    ],
+    ids=["transport-error", "unusable-result"],
+)
+def test_any_failure_of_the_first_request_earns_the_retry(
+    content_double, cdn_double, llm_double, settings, monkeypatch, author_user,
+    with_refs, usage,
+):
+    """...and an answer that was paid for is on the bill even when unusable."""
+    from stapel_moderation.models import Case
+
+    _provider(monkeypatch, llm_double, REJECTS, with_refs=with_refs)
+
+    _entries, result = _both_doors(
+        settings, author_user, inline=1, media=["product/802d669"]
+    )
+
+    assert len(llm_double["calls"]) == 2
+    assert (result.decision, result.reason_code) == ("rejected", "adult")
+    assert Case.objects.get(pk=result.case_id).last_verdict.usage == usage
+
+
+def test_an_unsure_retry_is_a_low_confidence_review(
+    content_double, cdn_double, llm_double, settings, monkeypatch, author_user
+):
+    _provider(monkeypatch, llm_double, {**REJECTS, "confidence": 0.1})
+
+    _entries, result = _both_doors(
+        settings, author_user, inline=1, media=["product/802d669"]
+    )
+
+    assert len(llm_double["calls"]) == 2
+    assert (result.allowed, result.decision, result.reason_code) == (
+        False, "needs_review", "low_confidence",
+    )
+
+
+@pytest.mark.parametrize("inline_answer", [REJECTS, None], ids=["rescued", "not-rescued"])
+def test_a_first_failure_is_counted_once_rescued_or_not(
+    content_double, cdn_double, llm_double, settings, monkeypatch, author_user,
+    inline_answer,
+):
+    from stapel_moderation import metrics
+
+    counted = []
+    monkeypatch.setattr(
+        metrics,
+        "record_screen_failure",
+        lambda target_type, error: counted.append((target_type, type(error).__name__)),
+    )
+    _provider(monkeypatch, llm_double, inline_answer)
+
+    _both_doors(settings, author_user, inline=1, media=["product/802d669"])
+
+    assert counted == [("listing", "ScreeningUnavailable")]
+
+
+def test_the_note_blames_the_failed_request_not_the_photo_host(
+    content_double, cdn_double, llm_double, settings, monkeypatch, author_user
+):
+    _provider(monkeypatch, llm_double, APPROVES)
+
+    _entries, result = _both_doors(
+        settings, author_user, inline=1, media=["product/802d669"]
+    )
+
+    assert result.rationale == (
+        "1 photo(s) not screened: product/802d669 "
+        "(the request carrying it failed). Fine."
+    )
+
+
+def test_evidence_never_cites_a_photo_nobody_saw(
+    content_double, cdn_double, llm_double, settings, monkeypatch, author_user
+):
+    from stapel_moderation.models import Case
+
+    _provider(
+        monkeypatch, llm_double, {**REJECTS, "media_flags": ["product/802d669", "image 1"]}
+    )
+
+    _entries, result = _both_doors(
+        settings, author_user, inline=1, media=["product/802d669"]
+    )
+
+    verdict = Case.objects.get(pk=result.case_id).last_verdict
+    assert verdict.evidence["media_refs"] == ["image 1"]
 
 
 @pytest.mark.parametrize(
