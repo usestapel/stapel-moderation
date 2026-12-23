@@ -55,7 +55,7 @@ claim that every key is settable from a shell:
 | LLM_CONFIDENCE_FLOOR | env | Below it the decision is forced to `needs_review` whatever the model said. | no | `0.7` |
 | ON_SCREENING_FAILURE | env | `hold` \| `approve` \| `reject` when the screener could not answer. **Closed default `hold`**: the case is DEAD-LETTERED (`state=dlq`) with no verdict — "we could not check" is not a decision about content, and since 0.7.0 it is not written down as one. Anything else prints `moderation.W001`. | no | `hold` |
 | ON_SCREENING_UNAVAILABLE | env | Same vocabulary, for "no screener configured at all". | no | `hold` |
-| ON_MEDIA_UNAVAILABLE | env | `dlq` \| `review` when a case declares photos and NOT ONE ref resolves. Neither branch writes a verdict — no machine looked. **Closed default `dlq`**: the case is parked out of the moderator queue, stamped with the refs that failed. `review` leaves it QUEUED with the same stamps so a console can show it as "could not screen", and prints `moderation.W010`. | no | `dlq` |
+| ON_MEDIA_UNAVAILABLE | env | `dlq` \| `review` when a case declares photos and NOT ONE ref resolves. Neither branch writes a verdict — no machine looked. **Closed default `dlq`**: the case is parked out of the moderator queue, stamped with the refs that failed. `review` leaves it QUEUED with the same stamps so a console can show it as "could not screen", and prints `moderation.W010`. Photos that arrived but are no supported image type are still rejected under `ON_SCREENING_FAILURE=reject`. | no | `dlq` |
 | AUTO_RESOLVE_STALE_QUEUE | env | Seconds after which an unreviewed QUEUED case auto-approves. `None` = never, and never is the point. A number prints `moderation.W002`. | no | `None` |
 
 ### Recovering a case nothing can move (source: env)

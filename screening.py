@@ -26,7 +26,7 @@ from dataclasses import dataclass, field, replace
 from typing import Optional
 
 from .models import VerdictDecision, VerdictSource
-from .registry import REASON_LOW_CONFIDENCE
+from .registry import REASON_LOW_CONFIDENCE, REASON_MEDIA_UNAVAILABLE
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +79,8 @@ class MediaUnresolvable(Exception):
             return MEDIA_CAUSE_CONFIGURATION
         if values and values <= {MEDIA_CAUSE_GONE}:
             return MEDIA_CAUSE_GONE
+        if values and values <= {MEDIA_CAUSE_GONE, MEDIA_CAUSE_UNSUPPORTED}:
+            return MEDIA_CAUSE_UNSUPPORTED
         return MEDIA_CAUSE_UNREACHABLE
 
     @property
@@ -87,6 +89,18 @@ class MediaUnresolvable(Exception):
         if self.cause == MEDIA_CAUSE_CONFIGURATION:
             return "MediaMisconfigured"
         return "MediaUnavailable"
+
+    @property
+    def rejected_by_policy(self) -> bool:
+        """Whether ``ON_SCREENING_FAILURE = "reject"`` covers this failure.
+
+        Only when bytes arrived and were no supported image: a photo that could
+        not be fetched is governed by ``ON_MEDIA_UNAVAILABLE`` alone.
+        """
+        from .conf import moderation_settings
+
+        policy = str(moderation_settings.ON_SCREENING_FAILURE or "hold").lower()
+        return policy == "reject" and MEDIA_CAUSE_UNSUPPORTED in self.causes.values()
 
     def _describe(self) -> str:
         refs = ", ".join(self.refs)
@@ -99,17 +113,32 @@ class MediaUnresolvable(Exception):
             )
         if self.cause == MEDIA_CAUSE_GONE:
             return f"{len(self.refs)} media ref(s) gone (unknown to cdn.describe): {refs}"
+        if self.cause == MEDIA_CAUSE_UNSUPPORTED:
+            return (
+                f"{len(self.refs)} media ref(s) unusable, bytes not one of "
+                f"{', '.join(ACCEPTED_IMAGE_TYPES)}: {refs}"
+            )
         return f"{len(self.refs)} media ref(s) unresolved: {refs}"
 
 
 #: Why one media ref produced no image.
 #: ``configuration`` — it resolved to a relative URL and no origin is set;
 #: ``gone`` — ``cdn.describe`` does not know the ref, or it has no variant;
-#: ``unreachable`` — the CDN or the bytes could not be reached right now.
+#: ``unreachable`` — the CDN or the bytes could not be reached right now;
+#: ``unsupported`` — the bytes arrived and are not an accepted image type.
 MEDIA_CAUSE_CONFIGURATION = "configuration"
 MEDIA_CAUSE_GONE = "gone"
 MEDIA_CAUSE_UNREACHABLE = "unreachable"
-MEDIA_CAUSES = (MEDIA_CAUSE_CONFIGURATION, MEDIA_CAUSE_GONE, MEDIA_CAUSE_UNREACHABLE)
+MEDIA_CAUSE_UNSUPPORTED = "unsupported"
+MEDIA_CAUSES = (
+    MEDIA_CAUSE_CONFIGURATION,
+    MEDIA_CAUSE_GONE,
+    MEDIA_CAUSE_UNREACHABLE,
+    MEDIA_CAUSE_UNSUPPORTED,
+)
+
+#: The image types this screener inlines: the set vision APIs commonly take.
+ACCEPTED_IMAGE_TYPES = ("image/jpeg", "image/png", "image/gif", "image/webp")
 
 
 @dataclass
@@ -125,6 +154,8 @@ class ScreeningResult:
     matched_rules: tuple = ()
     model: str = ""
     usage: dict = field(default_factory=dict)
+    #: ``{ref: cause}`` of the photos this verdict was reached WITHOUT.
+    skipped_media: dict = field(default_factory=dict)
 
     def evidence(self, content, *, excerpt_chars: int) -> dict:
         """The stored evidence bundle (never emitted; see spec §5.2)."""
@@ -229,6 +260,47 @@ def _absolute_url(url: str) -> str:
     return urljoin(base if base.endswith("/") else base + "/", url.lstrip("/"))
 
 
+def sniff_image_type(body: bytes) -> str:
+    """The image type the signature of *body* declares; ``""`` when unknown.
+
+    AVIF and HEIC are recognised although :data:`ACCEPTED_IMAGE_TYPES` leaves
+    them out, so that the log can name what was skipped.
+    """
+    if body.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if body.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if body.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if body[:4] == b"RIFF" and body[8:12] == b"WEBP":
+        return "image/webp"
+    if body[4:8] == b"ftyp":
+        brand = body[8:12]
+        if brand in (b"avif", b"avis"):
+            return "image/avif"
+        if brand in (b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1"):
+            return "image/heic"
+    return ""
+
+
+def _inline_image(entry: dict) -> dict:
+    """One caller-supplied image, relabelled when its bytes contradict its mime.
+
+    Only a recognised, accepted signature overrides the caller. Anything else,
+    undecodable data included, goes out exactly as it was handed over.
+    """
+    import base64
+
+    try:
+        # 64 base64 characters are 48 bytes, more than any signature.
+        head = base64.b64decode(entry["data_b64"][:64], validate=True)
+    except (TypeError, ValueError):
+        head = b""
+    sniffed = sniff_image_type(head)
+    mime = sniffed if sniffed in ACCEPTED_IMAGE_TYPES else entry["mime"]
+    return {"data_b64": entry["data_b64"], "mime": mime}
+
+
 def _fetch_image(url: str) -> Optional[tuple]:
     """Fetch one variant's bytes for the ``data_b64`` transport.
 
@@ -296,7 +368,8 @@ def _media_images(content, failures: Optional[dict] = None) -> list:
     photos before any upload has settled into a ref, so there is nothing for
     ``cdn.describe`` to resolve and nothing to fetch. They arrive already
     validated and bounded (``services._normalize_inline_images``) and go to
-    the model as they are.
+    the model as they are, except that a recognised signature corrects a wrong
+    ``mime``; an unsupported or unrecognised image is not withheld here.
 
     Every branch that cannot produce a usable image LOGS and continues. A
     silent drop is what let a live stand screen text only for its entire
@@ -306,7 +379,6 @@ def _media_images(content, failures: Optional[dict] = None) -> list:
     that produced no image (see :data:`MEDIA_CAUSES`).
     """
     import base64
-    import mimetypes
 
     from stapel_core.comm import CommError, call
 
@@ -314,9 +386,7 @@ def _media_images(content, failures: Optional[dict] = None) -> list:
 
     inline = list((content.extra or {}).get("inline_images") or ())
     if inline:
-        return [
-            {"data_b64": entry["data_b64"], "mime": entry["mime"]} for entry in inline
-        ]
+        return [_inline_image(entry) for entry in inline]
 
     refs = list(content.media or ())[: int(moderation_settings.MAX_MEDIA_PER_CASE)]
     if not refs:
@@ -381,17 +451,20 @@ def _media_images(content, failures: Optional[dict] = None) -> list:
             _note(MEDIA_CAUSE_UNREACHABLE)
             continue
         body, declared = fetched
-        mime = (
-            str(best.get("mime") or "")
-            or str(described.get("mime") or "")
-            or declared
-            or (mimetypes.guess_type(url)[0] or "")
-        )
-        if not mime:
-            logger.info(
-                "moderation: media ref %s has no known content type, skipped", ref
+        # Only the bytes say what they are: the ref's own mime describes the
+        # ORIGINAL, not the resized variant fetched here, and a provider
+        # refuses a request whose label contradicts the image.
+        mime = sniff_image_type(body)
+        if mime not in ACCEPTED_IMAGE_TYPES:
+            logger.warning(
+                "moderation: media ref %s is not one of %s "
+                "(signature %s, Content-Type %s), skipped",
+                ref,
+                ", ".join(ACCEPTED_IMAGE_TYPES),
+                mime or "unknown",
+                declared or "absent",
             )
-            _note(MEDIA_CAUSE_GONE)
+            _note(MEDIA_CAUSE_UNSUPPORTED)
             continue
         images.append(
             {"data_b64": base64.b64encode(body).decode("ascii"), "mime": mime}
@@ -431,8 +504,8 @@ def run_llm(case, content, *, reports=()) -> ScreeningResult:
     provider = moderation_settings.LLM_PROVIDER
     if provider:
         payload["provider"] = provider
+    failures: dict = {}
     if policy["media"]:
-        failures: dict = {}
         images = _media_images(content, failures)
         if images:
             payload["images"] = images
@@ -505,11 +578,22 @@ def run_llm(case, content, *, reports=()) -> ScreeningResult:
         decision = VerdictDecision.NEEDS_REVIEW
         reason_code = REASON_LOW_CONFIDENCE
 
+    rationale = str(result.get("rationale") or "")
+    if failures and decision != VerdictDecision.REJECTED:
+        # Skipped is not checked: a photo the model never saw cannot be approved
+        # on the strength of the ones it did. The note leads with it because
+        # that is what the case card shows a moderator.
+        if decision == VerdictDecision.APPROVED:
+            decision = VerdictDecision.NEEDS_REVIEW
+            reason_code = REASON_MEDIA_UNAVAILABLE
+        unseen = ", ".join(f"{ref} ({cause})" for ref, cause in failures.items())
+        rationale = f"{len(failures)} photo(s) not screened: {unseen}. {rationale}"
+
     return ScreeningResult(
         decision=decision,
         source=VerdictSource.LLM,
         reason_code=reason_code,
-        rationale=str(result.get("rationale") or "")[:500],
+        rationale=rationale[:500],
         confidence=confidence,
         media_flags=tuple(result.get("media_flags") or ()),
         # The prompt version rides along with the provider/size so a
@@ -517,6 +601,7 @@ def run_llm(case, content, *, reports=()) -> ScreeningResult:
         model=f"{envelope.get('model') or moderation_settings.LLM_MODEL}"
         f"@prompt{prompts.PROMPT_VERSION}",
         usage=envelope.get("usage") or {},
+        skipped_media=failures,
     )
 
 
@@ -539,10 +624,12 @@ def get_screener():
 
 
 __all__ = [
+    "ACCEPTED_IMAGE_TYPES",
     "MEDIA_CAUSES",
     "MEDIA_CAUSE_CONFIGURATION",
     "MEDIA_CAUSE_GONE",
     "MEDIA_CAUSE_UNREACHABLE",
+    "MEDIA_CAUSE_UNSUPPORTED",
     "MediaUnresolvable",
     "ScreeningResult",
     "ScreeningUnavailable",
@@ -550,4 +637,5 @@ __all__ = [
     "get_screener",
     "run_llm",
     "run_rules",
+    "sniff_image_type",
 ]

@@ -362,6 +362,130 @@ def test_inline_image_bytes_reach_the_model_without_the_cdn(
     ]
 
 
+def test_a_mislabelled_inline_image_is_sent_as_what_it_is(
+    content_double, llm_double, hostile_cdn, author_user
+):
+    """The caller's label is a claim; the signature of the bytes is the fact."""
+    import base64
+
+    blob = base64.b64encode(b"RIFF\x1a\x00\x00\x00WEBPVP8 " + b"x" * 80).decode("ascii")
+
+    services.screen_draft(
+        target_type="listing",
+        content=_draft(),
+        subject_user_id=author_user.pk,
+        images=[{"data_b64": blob, "mime": "image/jpeg"}],
+    )
+
+    assert llm_double["calls"][0]["images"] == [{"data_b64": blob, "mime": "image/webp"}]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [b"\x00\x00\x00\x18ftypheic" + b"x" * 80, b"not an image at all" * 4],
+    ids=["heic", "unknown"],
+)
+def test_an_unsupported_inline_image_keeps_the_callers_label(
+    content_double, llm_double, hostile_cdn, author_user, body
+):
+    import base64
+
+    entry = {"data_b64": base64.b64encode(body).decode("ascii"), "mime": "image/jpeg"}
+
+    services.screen_draft(
+        target_type="listing",
+        content=_draft(),
+        subject_user_id=author_user.pk,
+        images=[entry],
+    )
+
+    assert llm_double["calls"][0]["images"] == [entry]
+
+
+@pytest.mark.parametrize(
+    "data_b64",
+    ["data:image/png;base64,iVBORw0KGgo=", "UklG\nRhoA\nAABX", "abcde", ""],
+    ids=["data-uri", "wrapped", "bad-padding", "empty"],
+)
+def test_undecodable_inline_bytes_never_break_the_screener(data_b64):
+    """A host ``content_function`` can fill ``inline_images`` past validation."""
+    from stapel_moderation.screening import _media_images
+
+    entry = {"data_b64": data_b64, "mime": "image/jpeg"}
+    content = services.TargetContent(text="x", extra={"inline_images": (entry,)})
+
+    assert _media_images(content) == [entry]
+
+
+@pytest.mark.parametrize("second", [b"<html>", b"\xff\xd8\xff\xe0"], ids=["bad", "good"])
+def test_a_draft_with_a_photo_nobody_saw_is_not_allowed(
+    content_double, cdn_double, llm_double, settings, monkeypatch, author_user, second
+):
+    from stapel_moderation import screening
+
+    settings.STAPEL_MODERATION = {
+        "MEDIA_TRANSPORT": "data_b64",
+        "MEDIA_BASE_URL": "https://cdn.internal.test",
+    }
+    cdn_double["snapshots"]["product/second"] = {
+        "ref": "product/second",
+        "variants": [{"url": "/media/second", "width": 500}],
+    }
+    monkeypatch.setattr(
+        screening,
+        "_fetch_image",
+        lambda url: (second if "second" in url else b"\xff\xd8\xff\xe0", "image/jpeg"),
+    )
+
+    result = services.screen_draft(
+        target_type="listing",
+        content=_draft(media=["product/802d669", "product/second"]),
+        subject_user_id=author_user.pk,
+    )
+
+    if second == b"<html>":
+        assert result.allowed is False
+        assert result.decision == "needs_review"
+        assert result.reason_code == "media_unavailable"
+        assert "product/second" in result.rationale
+        assert result.case_id
+    else:
+        assert result.allowed is True
+        assert result.case_id is None
+
+
+@pytest.mark.parametrize("ref", ["product/never-uploaded", "product/802d669"])
+@pytest.mark.parametrize("policy", ["hold", "approve", "reject"])
+def test_a_draft_with_no_usable_photo_is_answered_not_raised(
+    content_double, cdn_double, llm_double, settings, monkeypatch, author_user, ref, policy
+):
+    """A caller that gets an exception instead of an answer may publish anyway."""
+    from stapel_moderation import screening
+
+    settings.STAPEL_MODERATION = {
+        "MEDIA_TRANSPORT": "data_b64",
+        "MEDIA_BASE_URL": "https://cdn.internal.test",
+        "ON_SCREENING_FAILURE": policy,
+    }
+    monkeypatch.setattr(screening, "_fetch_image", lambda url: (b"<html>", "text/html"))
+
+    result = services.screen_draft(
+        target_type="listing",
+        content=_draft(media=[ref]),
+        subject_user_id=author_user.pk,
+    )
+
+    assert llm_double["calls"] == []
+    assert result.allowed is False
+    if policy == "reject" and ref == "product/802d669":
+        assert result.decision == "rejected"
+        assert result.case_id, "a rejection is appealable"
+    else:
+        assert result.decision == "needs_review"
+        assert result.reason_code == "media_unavailable"
+        assert result.case_id is None
+
+
 def test_a_non_image_mime_is_refused_loudly(content_double, llm_double, author_user):
     """Refused, not skipped. A dropped image would come back as allowed=True
     about content nobody screened — the very failure this release fixes."""
